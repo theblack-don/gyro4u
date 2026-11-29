@@ -9,7 +9,7 @@ use crate::inputs::{
     BTN_GAMESIR_SHARE, BTN_GAMESIR_T1, BTN_GAMESIR_T2, BTN_GAMESIR_T3, BTN_L1, BTN_L2, BTN_L3,
     BTN_OPTIONS, BTN_PS, BTN_R1, BTN_R2, BTN_R3, BTN_SQUARE, BTN_TRIANGLE, ControllerKind,
     ControllerState, DPAD_E, DPAD_N, DPAD_NE, DPAD_NW, DPAD_S, DPAD_SE, DPAD_SW, DPAD_W,
-    EXTRA_BTN_EIGHTBITDO_L4, EXTRA_BTN_EIGHTBITDO_PL, EXTRA_BTN_EIGHTBITDO_PR,
+    EXTRA_BTN_CAPTURE, EXTRA_BTN_EIGHTBITDO_L4, EXTRA_BTN_EIGHTBITDO_PL, EXTRA_BTN_EIGHTBITDO_PR,
     EXTRA_BTN_EIGHTBITDO_R4, EXTRA_BTN_L4, EXTRA_BTN_L5, EXTRA_BTN_LEFT_GRIP, EXTRA_BTN_LEFT_PAD,
     EXTRA_BTN_LEFT_PAD_TOUCH, EXTRA_BTN_LEFT_STICK_TOUCH, EXTRA_BTN_LEFT_TRIGGER_CLICK,
     EXTRA_BTN_QAM, EXTRA_BTN_R4, EXTRA_BTN_R5, EXTRA_BTN_RIGHT_GRIP, EXTRA_BTN_RIGHT_PAD,
@@ -48,6 +48,7 @@ const BTN_TRIGGER_HAPPY13: u16 = 0x2cc;
 const BTN_TRIGGER_HAPPY14: u16 = 0x2cd;
 const BTN_TRIGGER_HAPPY15: u16 = 0x2ce;
 const BTN_TRIGGER_HAPPY16: u16 = 0x2cf;
+const BTN_TRIGGER_HAPPY17: u16 = 0x2d0;
 
 // Stable Steam Controller extra-button ordering. The values are remappable
 // gamepad outputs, not raw pad coordinates.
@@ -76,6 +77,8 @@ const EIGHTBITDO_EXTRA_KEYS: [(u32, u16); 4] = [
     (EXTRA_BTN_EIGHTBITDO_PL, BTN_TRIGGER_HAPPY3),
     (EXTRA_BTN_EIGHTBITDO_PR, BTN_TRIGGER_HAPPY4),
 ];
+
+const NINTENDO_EXTRA_KEYS: [(u32, u16); 1] = [(EXTRA_BTN_CAPTURE, BTN_TRIGGER_HAPPY17)];
 
 const APEX5_EXTRA_KEYS: [(u32, u16); 6] = [
     (APEX_LM, BTN_TRIGGER_HAPPY1),
@@ -160,6 +163,8 @@ impl VirtualGamepad {
             keys.extend(STEAM_EXTRA_KEYS.iter().map(|(_, key)| *key));
         } else if kind.is_eightbitdo() {
             keys.extend(EIGHTBITDO_EXTRA_KEYS.iter().map(|(_, key)| *key));
+        } else if kind.is_nintendo() {
+            keys.extend(NINTENDO_EXTRA_KEYS.iter().map(|(_, key)| *key));
         } else if kind.is_flydigi() {
             if kind == ControllerKind::FlydigiVader5Pro {
                 keys.extend(VADER5_EXTRA_KEYS.iter().map(|(_, key)| *key));
@@ -171,6 +176,7 @@ impl VirtualGamepad {
         }
         let name = match kind.family() {
             crate::inputs::ControllerFamily::Steam => "Gyro4U Steam Controller",
+            crate::inputs::ControllerFamily::Nintendo => "Gyro4U Switch Pro Controller",
             crate::inputs::ControllerFamily::EightBitDo => "Gyro4U 8BitDo Pro 3",
             crate::inputs::ControllerFamily::Flydigi => match kind {
                 ControllerKind::FlydigiVader5Pro => "Gyro4U Flydigi Vader 5 Pro",
@@ -264,6 +270,10 @@ impl VirtualGamepad {
             }
         } else if self.kind.is_eightbitdo() {
             for (mask, key) in EIGHTBITDO_EXTRA_KEYS {
+                changed |= dev.emit(EV_KEY, key, (s.extra_buttons & mask != 0) as i32);
+            }
+        } else if self.kind.is_nintendo() {
+            for (mask, key) in NINTENDO_EXTRA_KEYS {
                 changed |= dev.emit(EV_KEY, key, (s.extra_buttons & mask != 0) as i32);
             }
         } else if self.kind.is_flydigi() {
@@ -393,6 +403,16 @@ mod tests {
         for (_, key) in VADER5_EXTRA_KEYS {
             assert!(!KEYS.contains(&key), "{key:#x} collides with a base key");
         }
+    }
+
+    #[test]
+    fn nintendo_capture_uses_happy17() {
+        assert_eq!(NINTENDO_EXTRA_KEYS.len(), 1);
+        let (mask, key) = NINTENDO_EXTRA_KEYS[0];
+        assert_eq!(mask, EXTRA_BTN_CAPTURE);
+        assert_eq!(key, BTN_TRIGGER_HAPPY17);
+        assert_eq!(key, 0x2d0);
+        assert!(!KEYS.contains(&key), "{key:#x} collides with a base key");
     }
 
     #[test]

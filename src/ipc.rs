@@ -83,7 +83,7 @@ pub type DaemonStream = transport::Stream;
 pub type DaemonListener = transport::Listener;
 pub type ControllerInfoTuple = (String, u16, bool, ControllerKind, String);
 
-pub const IPC_PROTOCOL_VERSION: u32 = 12;
+pub const IPC_PROTOCOL_VERSION: u32 = 13;
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -762,8 +762,8 @@ mod tests {
     }
 
     #[test]
-    fn protocol_twelve_rejects_a_protocol_eleven_daemon() {
-        assert_eq!(IPC_PROTOCOL_VERSION, 12);
+    fn protocol_thirteen_rejects_a_protocol_twelve_daemon() {
+        assert_eq!(IPC_PROTOCOL_VERSION, 13);
         assert!(incompatible(Ok(DaemonResponse::Pong {
             protocol: 11,
             app_version: "0.2.0".to_string(),

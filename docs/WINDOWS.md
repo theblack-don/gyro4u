@@ -21,6 +21,9 @@ Works on Windows:
 
 Not available on Windows yet:
 
+- **Native Nintendo Switch Pro Controller support.** The Linux evdev backend is
+  not built on Windows; `057e:2009` can be enumerated for diagnostics but
+  cannot be opened.
 - **Virtual gamepad output.** A binding whose target is a gamepad button
   produces no output. The daemon logs that virtual gamepad output is
   unsupported and keeps running.
@@ -142,7 +145,8 @@ same time. The lock file itself is removed with the config directory.
 - Close Steam Input and any vendor utility that may have opened the device.
 - For DualSense, try USB first. For 8BitDo, use USB-C in D mode. Flydigi devices
   need wired PC mode; the GameSir Tarantula Pro needs its 2.4 GHz dongle in
-  XInput/PC mode.
+  XInput/PC mode. The Nintendo Switch Pro controller needs Linux with
+  `hid-nintendo` in Switch Pro mode.
 - A device may be present but skipped because its interface is not a supported
   controller interface; the skipped section of `--list-devices` shows why.
 

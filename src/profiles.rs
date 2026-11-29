@@ -21,6 +21,7 @@ pub const CURRENT_PROFILE_SCHEMA: u32 = 4;
 
 pub const EIGHTBITDO_DEFAULT_PROFILE: &str = "8BitDoDefault";
 pub const LEGACY_EIGHTBITDO_DEFAULT_PROFILE: &str = "EightBitDoDefault";
+pub const SWITCH_PRO_DEFAULT_PROFILE: &str = "SwitchProDefault";
 pub const APEX5_DEFAULT_PROFILE: &str = "Apex5Default";
 pub const VADER5_DEFAULT_PROFILE: &str = "Vader5Default";
 pub const TARANTULA_DEFAULT_PROFILE: &str = "TarantulaProDefault";
@@ -29,6 +30,7 @@ pub fn default_profile_name_for_group(group: ProfileGroup) -> &'static str {
     match group {
         ProfileGroup::DualSense => "Default",
         ProfileGroup::Steam => "SteamDefault",
+        ProfileGroup::SwitchPro => SWITCH_PRO_DEFAULT_PROFILE,
         ProfileGroup::EightBitDo => EIGHTBITDO_DEFAULT_PROFILE,
         ProfileGroup::FlydigiApex5 => APEX5_DEFAULT_PROFILE,
         ProfileGroup::FlydigiVader5Pro => VADER5_DEFAULT_PROFILE,
@@ -281,6 +283,9 @@ impl Profile {
                 profile.steam_left_pad_mouse.haptic_strength = SteamPadHapticStrength::Medium;
                 profile.steam_right_pad_mouse.haptic_strength = SteamPadHapticStrength::Medium;
             }
+            ControllerFamily::Nintendo => {
+                profile.gyro_mouse.activation = GyroActivation::Always;
+            }
             ControllerFamily::EightBitDo => {
                 profile.gyro_mouse.activation = GyroActivation::Always;
                 profile.eightbitdo_abxy_layout = AbxyLayout::Switch;
@@ -460,6 +465,7 @@ impl ProfileManager {
         [
             "Default",
             "SteamDefault",
+            SWITCH_PRO_DEFAULT_PROFILE,
             LEGACY_EIGHTBITDO_DEFAULT_PROFILE,
             EIGHTBITDO_DEFAULT_PROFILE,
             APEX5_DEFAULT_PROFILE,
@@ -476,6 +482,7 @@ impl ProfileManager {
         let suffix = Self::sanitize_filename(match kind.profile_group() {
             ProfileGroup::DualSense => "DualSense",
             ProfileGroup::Steam => "Steam",
+            ProfileGroup::SwitchPro => "SwitchPro",
             ProfileGroup::EightBitDo => "8BitDo",
             ProfileGroup::FlydigiApex5 => "Flydigi",
             ProfileGroup::FlydigiVader5Pro => "Vader5",
@@ -1202,6 +1209,14 @@ mod tests {
         assert_eq!(eightbitdo.gyro_mouse.dots_per_360, 6545.0);
         assert_eq!(eightbitdo.eightbitdo_abxy_layout, AbxyLayout::Switch);
 
+        let nintendo = Profile::default_for_device(
+            SWITCH_PRO_DEFAULT_PROFILE.to_string(),
+            ControllerKind::SwitchPro,
+        );
+        assert_eq!(nintendo.gyro_mouse.activation, GyroActivation::Always);
+        assert!(nintendo.matches_device(ControllerKind::SwitchPro));
+        assert!(!nintendo.matches_device(ControllerKind::DualSense));
+
         let apex = Profile::default_for_device(
             APEX5_DEFAULT_PROFILE.to_string(),
             ControllerKind::FlydigiApex5,
@@ -1289,6 +1304,10 @@ mod tests {
             "SteamDefault"
         );
         assert_eq!(
+            ProfileManager::default_profile_name(ControllerKind::SwitchPro),
+            SWITCH_PRO_DEFAULT_PROFILE
+        );
+        assert_eq!(
             ProfileManager::default_profile_name(ControllerKind::EightBitDoPro3),
             EIGHTBITDO_DEFAULT_PROFILE
         );
@@ -1308,6 +1327,7 @@ mod tests {
             ControllerKind::DualSense,
             ControllerKind::DualSenseEdge,
             ControllerKind::SteamController,
+            ControllerKind::SwitchPro,
             ControllerKind::EightBitDoPro3,
             ControllerKind::FlydigiApex5,
             ControllerKind::FlydigiVader5Pro,
@@ -1323,6 +1343,7 @@ mod tests {
         for name in [
             "Default",
             "SteamDefault",
+            SWITCH_PRO_DEFAULT_PROFILE,
             LEGACY_EIGHTBITDO_DEFAULT_PROFILE,
             EIGHTBITDO_DEFAULT_PROFILE,
             APEX5_DEFAULT_PROFILE,
@@ -1572,6 +1593,7 @@ mod tests {
         for name in [
             "Default",
             "SteamDefault",
+            SWITCH_PRO_DEFAULT_PROFILE,
             LEGACY_EIGHTBITDO_DEFAULT_PROFILE,
             EIGHTBITDO_DEFAULT_PROFILE,
             APEX5_DEFAULT_PROFILE,

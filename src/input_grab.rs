@@ -110,6 +110,9 @@ impl InputGrab {
             let is_eightbitdo =
                 vendor == Some(EIGHTBITDO_VID) && matches!(product, Some(EIGHTBITDO_PRO3_PID));
             let is_flydigi = vendor == Some(FLYDIGI_VID) && product.is_some_and(is_supported_pid);
+            // Nintendo is intentionally absent: the evdev backend opens and
+            // grabs the gamepad node itself (and must see EBUSY if another
+            // process already owns it) before this grab is acquired.
             if !is_dualsense && !is_steam && !is_eightbitdo && !is_flydigi && !is_gamesir {
                 continue;
             }

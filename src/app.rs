@@ -446,6 +446,7 @@ impl DS4UApp {
         controller::FamilyPresence {
             dualsense: self.inventory_has(ControllerFamily::DualSense),
             steam: self.inventory_has(ControllerFamily::Steam),
+            nintendo: self.inventory_has(ControllerFamily::Nintendo),
             eightbitdo: self.inventory_has(ControllerFamily::EightBitDo),
             flydigi: self.inventory_has(ControllerFamily::Flydigi),
             gamesir: self.inventory_has(ControllerFamily::GameSir),
@@ -1002,6 +1003,11 @@ impl DS4UApp {
     pub(crate) fn is_eightbitdo(&self) -> bool {
         self.capabilities()
             .is_some_and(|caps| caps.kind.is_eightbitdo())
+    }
+
+    pub(crate) fn is_nintendo(&self) -> bool {
+        self.capabilities()
+            .is_some_and(|caps| caps.kind.is_nintendo())
     }
 
     pub(crate) fn is_flydigi(&self) -> bool {

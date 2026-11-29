@@ -216,6 +216,54 @@ const EIGHTBITDO_GROUPS: &[(&str, &[Button])] = &[
     ),
 ];
 
+const NINTENDO_GROUPS: &[(&str, &[Button])] = &[
+    (
+        "Face Buttons",
+        &[
+            Button::Cross,
+            Button::Circle,
+            Button::Square,
+            Button::Triangle,
+        ],
+    ),
+    (
+        "D-Pad",
+        &[
+            Button::DPadUp,
+            Button::DPadRight,
+            Button::DPadDown,
+            Button::DPadLeft,
+        ],
+    ),
+    (
+        "Shoulders & Triggers",
+        &[Button::L1, Button::R1, Button::L2, Button::R2],
+    ),
+    ("Sticks", &[Button::L3, Button::R3]),
+    (
+        "Left Stick (Digital)",
+        &[
+            Button::LeftStickUp,
+            Button::LeftStickDown,
+            Button::LeftStickLeft,
+            Button::LeftStickRight,
+        ],
+    ),
+    (
+        "Right Stick (Digital)",
+        &[
+            Button::RightStickUp,
+            Button::RightStickDown,
+            Button::RightStickLeft,
+            Button::RightStickRight,
+        ],
+    ),
+    (
+        "System",
+        &[Button::Create, Button::Options, Button::PS, Button::Capture],
+    ),
+];
+
 const APEX5_GROUPS: &[(&str, &[Button])] = &[
     (
         "Face Buttons",
@@ -661,6 +709,11 @@ impl DS4UApp {
                         "Click a control on the diagram or a row below to open the editor \
                          popup. L4/R4 and PL/PR are Pro 3 extras; Star and Profile are \
                          on-controller functions and are not host inputs."
+                    } else if self.is_nintendo() {
+                        "Click a control on the diagram or a row below to open the editor \
+                         popup. ZL/ZR are digital buttons, Capture/Home/Minus/Plus are host \
+                         inputs, and SL/SR plus the on-controller back buttons are not host \
+                         inputs."
                     } else if self.is_gamesir() {
                         "Click a control on the diagram or a row below to open the editor \
                          popup. T1-T3 are the top-center buttons, C1-C4 are the top-front row, \
@@ -689,6 +742,8 @@ impl DS4UApp {
                     STEAM_GROUPS
                 } else if self.is_eightbitdo() {
                     EIGHTBITDO_GROUPS
+                } else if self.is_nintendo() {
+                    NINTENDO_GROUPS
                 } else if self.is_gamesir() {
                     TARANTULA_GROUPS
                 } else if self.is_flydigi() {
@@ -936,6 +991,10 @@ impl DS4UApp {
         }
         if self.is_eightbitdo() {
             self.render_eightbitdo_mapping_diagram(ui, c);
+            return;
+        }
+        if self.is_nintendo() {
+            self.render_nintendo_mapping_diagram(ui, c);
             return;
         }
         if self.is_gamesir() {
@@ -1353,6 +1412,66 @@ impl DS4UApp {
                     response.rect,
                     pointer,
                     button.device_label_with_layout(ControllerKind::EightBitDoPro3, abxy),
+                    c,
+                );
+            }
+
+            if let Some(p) = response
+                .clicked()
+                .then(|| response.interact_pointer_pos())
+                .flatten()
+                && let Some(button) = layout.hit_test(p)
+            {
+                self.remap.selected = Some(button);
+            }
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("Physical: {}", label_list(&pressed)))
+                        .size(12.0)
+                        .color(c.text_dim()),
+                );
+            });
+        });
+    }
+
+    fn render_nintendo_mapping_diagram(&mut self, ui: &mut Ui, c: &ThemeColors) {
+        let width = ui.available_width().min(760.0).clamp(320.0, 760.0);
+        let kind = ControllerKind::SwitchPro;
+        let controller = self.input.controller_state;
+        let pressed: Vec<Button> = controller
+            .map(|s| {
+                ALL_BUTTONS
+                    .iter()
+                    .copied()
+                    .filter(|b| b.is_pressed(&s))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        ui.vertical_centered(|ui| {
+            let height = width * crate::ui::switch_pro_layout::VIEWBOX_H
+                / crate::ui::switch_pro_layout::VIEWBOX_W;
+            let (response, painter) = ui.allocate_painter(vec2(width, height), Sense::click());
+            let layout = crate::ui::switch_pro_layout::SwitchProLayout::fit(response.rect);
+            let pointer = response.hover_pos();
+            let hovered = pointer.and_then(|p| layout.hit_test(p));
+            crate::ui::switch_pro::paint(
+                ui,
+                &painter,
+                &layout,
+                controller.as_ref(),
+                self.remap.selected,
+                hovered,
+                c,
+            );
+
+            if let (Some(pointer), Some(button)) = (pointer, hovered) {
+                draw_hover_label(
+                    &painter,
+                    response.rect,
+                    pointer,
+                    button.device_label(kind),
                     c,
                 );
             }
@@ -2373,6 +2492,37 @@ fn label_list(buttons: &[Button]) -> String {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn nintendo_groups_cover_every_target_exactly_once() {
+        let mut counts: HashMap<Button, usize> = HashMap::new();
+        for (_, buttons) in NINTENDO_GROUPS {
+            for button in *buttons {
+                *counts.entry(*button).or_default() += 1;
+            }
+        }
+
+        for button in ControllerKind::SwitchPro.target_buttons() {
+            assert_eq!(
+                counts.get(button),
+                Some(&1),
+                "{} must appear in exactly one group",
+                button.label()
+            );
+        }
+        for dir in [
+            Button::LeftStickUp,
+            Button::LeftStickDown,
+            Button::LeftStickLeft,
+            Button::LeftStickRight,
+            Button::RightStickUp,
+            Button::RightStickDown,
+            Button::RightStickLeft,
+            Button::RightStickRight,
+        ] {
+            assert_eq!(counts.get(&dir), Some(&1), "{dir:?} digital direction");
+        }
+    }
 
     #[test]
     fn apex5_groups_cover_every_target_exactly_once() {

@@ -1229,7 +1229,7 @@ mod tests {
                 .iter()
                 .filter(|b| b.to_extra_mask().is_some())
                 .count(),
-            29
+            30
         );
         for button in steam_buttons {
             let mask = button.to_extra_mask().unwrap();

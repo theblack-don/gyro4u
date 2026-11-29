@@ -30,6 +30,8 @@ pub mod sidebar;
 pub mod steam;
 pub mod steam_layout;
 pub mod sticks;
+pub mod switch_pro;
+pub mod switch_pro_layout;
 pub mod tarantula;
 pub mod tarantula_layout;
 pub mod touchpad;
@@ -84,9 +86,9 @@ impl DS4UApp {
             ui.label(
                 RichText::new(
                     "DualSense / DualSense Edge via USB or Bluetooth, Steam Controller (2026) \
-                     via USB, Bluetooth, or puck/receiver, 8BitDo Pro 3 via USB-C or \
-                     Bluetooth in D mode, or GameSir Tarantula Pro via its 2.4 GHz dongle in \
-                     XInput/PC mode",
+                     via USB, Bluetooth, or puck/receiver, Nintendo Switch Pro Controller in \
+                     Switch Pro mode, 8BitDo Pro 3 via USB-C or Bluetooth in D mode, or GameSir \
+                     Tarantula Pro via its 2.4 GHz dongle in XInput/PC mode",
                 )
                 .size(16.0)
                 .color(c.text_dim()),

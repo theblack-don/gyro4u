@@ -75,10 +75,14 @@ pub const APEX_M4: u32 = 1 << 25;
 pub const VADER_C: u32 = 1 << 26;
 pub const VADER_Z: u32 = 1 << 27;
 pub const VADER_CIRCLE: u32 = 1 << 28;
+pub const EXTRA_BTN_CAPTURE: u32 = 1 << 29;
 
 pub const DS_GYRO_COUNTS_PER_DPS: f32 = 16.0;
 pub const DS_ACCEL_COUNTS_PER_G: f32 = 8192.0;
 pub const DS_TIMESTAMP_UNIT_US: f32 = 1.0 / 3.0;
+pub const SWITCH_PRO_GYRO_COUNTS_PER_DPS: f32 = 16.0;
+pub const SWITCH_PRO_ACCEL_COUNTS_PER_G: f32 = 4096.0;
+pub const SWITCH_PRO_TIMESTAMP_UNIT_US: f32 = 1.0;
 
 fn default_gyro_counts_per_dps() -> f32 {
     DS_GYRO_COUNTS_PER_DPS
@@ -198,6 +202,7 @@ pub enum ControllerFamily {
     #[default]
     DualSense,
     Steam,
+    Nintendo,
     EightBitDo,
     Flydigi,
     GameSir,
@@ -206,6 +211,10 @@ pub enum ControllerFamily {
 impl ControllerFamily {
     pub fn is_steam(self) -> bool {
         matches!(self, Self::Steam)
+    }
+
+    pub fn is_nintendo(self) -> bool {
+        matches!(self, Self::Nintendo)
     }
 
     pub fn is_eightbitdo(self) -> bool {
@@ -224,6 +233,7 @@ impl ControllerFamily {
         match self {
             Self::DualSense => "DualSense",
             Self::Steam => "Steam Controller",
+            Self::Nintendo => "Nintendo",
             Self::EightBitDo => "8BitDo",
             Self::Flydigi => "Flydigi",
             Self::GameSir => "GameSir",
@@ -234,6 +244,7 @@ impl ControllerFamily {
         match self {
             Self::DualSense => ControllerPreference::DualSense,
             Self::Steam => ControllerPreference::Steam,
+            Self::Nintendo => ControllerPreference::Nintendo,
             Self::EightBitDo => ControllerPreference::EightBitDo,
             Self::Flydigi => ControllerPreference::Flydigi,
             Self::GameSir => ControllerPreference::GameSir,
@@ -244,9 +255,10 @@ impl ControllerFamily {
         match self {
             Self::DualSense => 0,
             Self::Steam => 1,
-            Self::EightBitDo => 2,
-            Self::Flydigi => 3,
-            Self::GameSir => 4,
+            Self::Nintendo => 2,
+            Self::EightBitDo => 3,
+            Self::Flydigi => 4,
+            Self::GameSir => 5,
         }
     }
 }
@@ -255,15 +267,17 @@ impl ControllerFamily {
 pub enum ProfileGroup {
     DualSense,
     Steam,
+    SwitchPro,
     EightBitDo,
     FlydigiApex5,
     FlydigiVader5Pro,
     GameSirTarantulaPro,
 }
 
-pub const PROFILE_GROUPS: [ProfileGroup; 6] = [
+pub const PROFILE_GROUPS: [ProfileGroup; 7] = [
     ProfileGroup::DualSense,
     ProfileGroup::Steam,
+    ProfileGroup::SwitchPro,
     ProfileGroup::EightBitDo,
     ProfileGroup::FlydigiApex5,
     ProfileGroup::FlydigiVader5Pro,
@@ -271,7 +285,7 @@ pub const PROFILE_GROUPS: [ProfileGroup; 6] = [
 ];
 
 impl ProfileGroup {
-    pub fn all() -> [ProfileGroup; 6] {
+    pub fn all() -> [ProfileGroup; 7] {
         PROFILE_GROUPS
     }
 
@@ -279,6 +293,7 @@ impl ProfileGroup {
         match self {
             Self::DualSense => "DualSense / Edge",
             Self::Steam => "Steam Controller (2026)",
+            Self::SwitchPro => "Nintendo Switch Pro",
             Self::EightBitDo => "8BitDo Pro 3",
             Self::FlydigiApex5 => "Flydigi Apex 5",
             Self::FlydigiVader5Pro => "Flydigi Vader 5 Pro",
@@ -293,6 +308,7 @@ pub enum ControllerKind {
     DualSense,
     DualSenseEdge,
     SteamController,
+    SwitchPro,
     EightBitDoPro3,
     FlydigiApex5,
     FlydigiVader5Pro,
@@ -305,6 +321,7 @@ impl ControllerKind {
             Self::DualSense => "DualSense",
             Self::DualSenseEdge => "DualSense Edge",
             Self::SteamController => "Steam Controller (2026)",
+            Self::SwitchPro => "Nintendo Switch Pro Controller",
             Self::EightBitDoPro3 => "8BitDo Pro 3",
             Self::FlydigiApex5 => "Flydigi Apex 5",
             Self::FlydigiVader5Pro => "Flydigi Vader 5 Pro",
@@ -316,6 +333,7 @@ impl ControllerKind {
         match self {
             Self::DualSense | Self::DualSenseEdge => ControllerFamily::DualSense,
             Self::SteamController => ControllerFamily::Steam,
+            Self::SwitchPro => ControllerFamily::Nintendo,
             Self::EightBitDoPro3 => ControllerFamily::EightBitDo,
             Self::FlydigiApex5 | Self::FlydigiVader5Pro => ControllerFamily::Flydigi,
             Self::GameSirTarantulaPro => ControllerFamily::GameSir,
@@ -326,6 +344,7 @@ impl ControllerKind {
         match self {
             Self::DualSense | Self::DualSenseEdge => ProfileGroup::DualSense,
             Self::SteamController => ProfileGroup::Steam,
+            Self::SwitchPro => ProfileGroup::SwitchPro,
             Self::EightBitDoPro3 => ProfileGroup::EightBitDo,
             Self::FlydigiApex5 => ProfileGroup::FlydigiApex5,
             Self::FlydigiVader5Pro => ProfileGroup::FlydigiVader5Pro,
@@ -339,6 +358,10 @@ impl ControllerKind {
 
     pub fn is_steam(self) -> bool {
         self.family().is_steam()
+    }
+
+    pub fn is_nintendo(self) -> bool {
+        self.family().is_nintendo()
     }
 
     pub fn is_eightbitdo(self) -> bool {
@@ -360,6 +383,7 @@ impl ControllerKind {
     pub fn target_buttons(self) -> &'static [Button] {
         match self.family() {
             ControllerFamily::Steam => &STEAM_TARGETS,
+            ControllerFamily::Nintendo => &NINTENDO_TARGETS,
             ControllerFamily::EightBitDo => &EIGHTBITDO_TARGETS,
             ControllerFamily::Flydigi => match self {
                 Self::FlydigiVader5Pro => &VADER5_TARGETS,
@@ -384,6 +408,19 @@ impl ControllerKind {
                 firmware: false,
                 motion: true,
                 touchpad: TouchpadKind::DualCircular,
+            },
+            ControllerFamily::Nintendo => ControllerCapabilities {
+                kind: self,
+                lightbar: false,
+                player_leds: false,
+                microphone: false,
+                adaptive_triggers: false,
+                haptics: false,
+                trackpad_haptics: false,
+                rumble: false,
+                firmware: false,
+                motion: true,
+                touchpad: TouchpadKind::None,
             },
             ControllerFamily::EightBitDo
             | ControllerFamily::Flydigi
@@ -512,6 +549,7 @@ pub enum Button {
     GameSirC3,
     GameSirC4,
     GameSirShare,
+    Capture,
 }
 
 pub const GAMEPAD_TARGETS: [Button; 23] = [
@@ -595,6 +633,27 @@ pub const EIGHTBITDO_TARGETS: [Button; 21] = [
     Button::EightBitDoR4,
     Button::EightBitDoPL,
     Button::EightBitDoPR,
+];
+
+pub const NINTENDO_TARGETS: [Button; 18] = [
+    Button::Cross,
+    Button::Circle,
+    Button::Square,
+    Button::Triangle,
+    Button::DPadUp,
+    Button::DPadRight,
+    Button::DPadDown,
+    Button::DPadLeft,
+    Button::L1,
+    Button::R1,
+    Button::L2,
+    Button::R2,
+    Button::L3,
+    Button::R3,
+    Button::Create,
+    Button::Options,
+    Button::PS,
+    Button::Capture,
 ];
 
 pub const APEX5_TARGETS: [Button; 23] = [
@@ -682,7 +741,7 @@ pub const TARANTULA_TARGETS: [Button; 27] = [
     Button::GameSirShare,
 ];
 
-pub const ALL_BUTTONS: [Button; 70] = [
+pub const ALL_BUTTONS: [Button; 71] = [
     Button::Cross,
     Button::Circle,
     Button::Square,
@@ -753,6 +812,7 @@ pub const ALL_BUTTONS: [Button; 70] = [
     Button::GameSirC3,
     Button::GameSirC4,
     Button::GameSirShare,
+    Button::Capture,
 ];
 
 impl Button {
@@ -861,7 +921,8 @@ impl Button {
             | Button::ApexM4
             | Button::VaderC
             | Button::VaderZ
-            | Button::VaderCircle => None,
+            | Button::VaderCircle
+            | Button::Capture => None,
         }
     }
 
@@ -896,6 +957,7 @@ impl Button {
             Button::VaderC => Some(VADER_C),
             Button::VaderZ => Some(VADER_Z),
             Button::VaderCircle => Some(VADER_CIRCLE),
+            Button::Capture => Some(EXTRA_BTN_CAPTURE),
             _ => None,
         }
     }
@@ -1004,6 +1066,7 @@ impl Button {
             Button::GameSirC3 => "C3",
             Button::GameSirC4 => "C4",
             Button::GameSirShare => "Share",
+            Button::Capture => "Capture",
         }
     }
 
@@ -1027,6 +1090,20 @@ impl Button {
                 Button::Options => "Menu",
                 Button::Touchpad => "Left Pad Click",
                 Button::Mute => "Right Pad Click",
+                _ => self.label(),
+            },
+            ControllerFamily::Nintendo => match self {
+                Button::Cross => "B",
+                Button::Circle => "A",
+                Button::Square => "Y",
+                Button::Triangle => "X",
+                Button::Create => "Minus",
+                Button::Options => "Plus",
+                Button::PS => "Home",
+                Button::L1 => "L",
+                Button::R1 => "R",
+                Button::L2 => "ZL",
+                Button::R2 => "ZR",
                 _ => self.label(),
             },
             ControllerFamily::EightBitDo => match self {
@@ -1206,6 +1283,111 @@ mod tests {
     }
 
     #[test]
+    fn nintendo_capabilities_are_motion_only() {
+        let pad = ControllerKind::SwitchPro.capabilities();
+        assert!(!pad.lightbar);
+        assert!(!pad.player_leds);
+        assert!(!pad.microphone);
+        assert!(!pad.adaptive_triggers);
+        assert!(!pad.haptics);
+        assert!(!pad.trackpad_haptics);
+        assert!(!pad.rumble);
+        assert!(!pad.firmware);
+        assert!(pad.motion);
+        assert_eq!(pad.touchpad, TouchpadKind::None);
+        assert_eq!(
+            ControllerKind::SwitchPro.family(),
+            ControllerFamily::Nintendo
+        );
+        assert!(ControllerKind::SwitchPro.is_nintendo());
+        assert_eq!(
+            ControllerKind::SwitchPro.label(),
+            "Nintendo Switch Pro Controller"
+        );
+        assert_eq!(ControllerFamily::Nintendo.label(), "Nintendo");
+    }
+
+    #[test]
+    fn nintendo_targets_cover_standard_plus_capture() {
+        let targets = ControllerKind::SwitchPro.target_buttons();
+        assert_eq!(targets.len(), 18);
+        for button in [
+            Button::Cross,
+            Button::Circle,
+            Button::Square,
+            Button::Triangle,
+            Button::DPadUp,
+            Button::DPadRight,
+            Button::DPadDown,
+            Button::DPadLeft,
+            Button::L1,
+            Button::R1,
+            Button::L2,
+            Button::R2,
+            Button::L3,
+            Button::R3,
+            Button::Create,
+            Button::Options,
+            Button::PS,
+            Button::Capture,
+        ] {
+            assert!(targets.contains(&button), "{button:?}");
+        }
+        for button in [
+            Button::Mute,
+            Button::Touchpad,
+            Button::EdgeFnLeft,
+            Button::Steam,
+            Button::LeftPad,
+            Button::L4,
+            Button::EightBitDoL4,
+            Button::ApexM1,
+            Button::VaderC,
+            Button::GameSirShare,
+        ] {
+            assert!(!targets.contains(&button));
+        }
+    }
+
+    #[test]
+    fn nintendo_labels_follow_switch_caps() {
+        let kind = ControllerKind::SwitchPro;
+        for layout in [AbxyLayout::Xbox, AbxyLayout::Switch] {
+            assert_eq!(Button::Cross.device_label_with_layout(kind, layout), "B");
+            assert_eq!(Button::Circle.device_label_with_layout(kind, layout), "A");
+            assert_eq!(Button::Square.device_label_with_layout(kind, layout), "Y");
+            assert_eq!(Button::Triangle.device_label_with_layout(kind, layout), "X");
+            assert_eq!(Button::L1.device_label_with_layout(kind, layout), "L");
+            assert_eq!(Button::R1.device_label_with_layout(kind, layout), "R");
+            assert_eq!(Button::L2.device_label_with_layout(kind, layout), "ZL");
+            assert_eq!(Button::R2.device_label_with_layout(kind, layout), "ZR");
+            assert_eq!(
+                Button::Create.device_label_with_layout(kind, layout),
+                "Minus"
+            );
+            assert_eq!(
+                Button::Options.device_label_with_layout(kind, layout),
+                "Plus"
+            );
+            assert_eq!(Button::PS.device_label_with_layout(kind, layout), "Home");
+            assert_eq!(
+                Button::Capture.device_label_with_layout(kind, layout),
+                "Capture"
+            );
+        }
+    }
+
+    #[test]
+    fn capture_round_trips_through_the_extra_mask() {
+        assert_eq!(Button::Capture.to_bitmask(), None);
+        assert_eq!(Button::Capture.to_extra_mask(), Some(EXTRA_BTN_CAPTURE));
+        let mut state = ControllerState::default();
+        assert!(!Button::Capture.is_pressed(&state));
+        state.extra_buttons = EXTRA_BTN_CAPTURE;
+        assert!(Button::Capture.is_pressed(&state));
+    }
+
+    #[test]
     fn profile_groups_map_kinds_and_share_dualsense_edge() {
         assert_eq!(
             ControllerKind::DualSense.profile_group(),
@@ -1218,6 +1400,10 @@ mod tests {
         assert_eq!(
             ControllerKind::SteamController.profile_group(),
             ProfileGroup::Steam
+        );
+        assert_eq!(
+            ControllerKind::SwitchPro.profile_group(),
+            ProfileGroup::SwitchPro
         );
         assert_eq!(
             ControllerKind::EightBitDoPro3.profile_group(),
@@ -1244,13 +1430,14 @@ mod tests {
     #[test]
     fn profile_group_list_is_unique_and_labelled() {
         let groups = ProfileGroup::all();
-        assert_eq!(groups.len(), 6);
+        assert_eq!(groups.len(), 7);
         let unique: HashSet<_> = groups.into_iter().collect();
         assert_eq!(unique.len(), PROFILE_GROUPS.len());
         for group in groups {
             assert!(!group.label().is_empty());
         }
         assert_eq!(ProfileGroup::DualSense.label(), "DualSense / Edge");
+        assert_eq!(ProfileGroup::SwitchPro.label(), "Nintendo Switch Pro");
         assert_eq!(
             ProfileGroup::FlydigiVader5Pro.label(),
             "Flydigi Vader 5 Pro"
@@ -1503,12 +1690,12 @@ mod tests {
                 assert!(button.to_bitmask().is_none());
             }
         }
-        assert_eq!(masks.len(), 29);
+        assert_eq!(masks.len(), 30);
     }
 
     #[test]
     fn all_buttons_includes_flydigi_extras() {
-        assert_eq!(ALL_BUTTONS.len(), 70);
+        assert_eq!(ALL_BUTTONS.len(), 71);
         for button in [
             Button::ApexLM,
             Button::ApexRM,
@@ -1521,6 +1708,7 @@ mod tests {
             Button::VaderCircle,
             Button::GameSirL4,
             Button::GameSirShare,
+            Button::Capture,
         ] {
             assert!(ALL_BUTTONS.contains(&button));
         }

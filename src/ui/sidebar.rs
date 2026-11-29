@@ -288,6 +288,17 @@ impl DS4UApp {
         if !self.is_connected() {
             return section == Section::Settings;
         }
+        if self.is_nintendo() {
+            return !matches!(
+                section,
+                Section::Triggers
+                    | Section::Haptics
+                    | Section::Touchpad
+                    | Section::Lightbar
+                    | Section::Audio
+                    | Section::Advanced
+            );
+        }
         if self.is_steam() {
             return !matches!(
                 section,

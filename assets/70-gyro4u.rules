@@ -11,4 +11,6 @@ SUBSYSTEM=="hidraw", ATTRS{idVendor}=="37d7", ATTRS{idProduct}=="2501", MODE="06
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="37d7", ATTRS{idProduct}=="2401", MODE="0664", GROUP="input", TAG+="uaccess"
 # GameSir Tarantula Pro through its 2.4 GHz dongle in XInput/PC mode.
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3537", ATTRS{idProduct}=="103e", MODE="0664", GROUP="input", TAG+="uaccess"
+# Nintendo Switch Pro Controller via hid-nintendo evdev nodes in Switch Pro mode.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="057e", ATTRS{idProduct}=="2009", TAG+="uaccess"
 KERNEL=="uinput", SUBSYSTEM=="misc", MODE="0660", GROUP="input", TAG+="uaccess", OPTIONS+="static_node=uinput"

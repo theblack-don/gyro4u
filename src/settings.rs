@@ -6,7 +6,8 @@ use crate::{
     inputs::{ControllerFamily, ProfileGroup},
     profiles::{
         APEX5_DEFAULT_PROFILE, EIGHTBITDO_DEFAULT_PROFILE, LEGACY_EIGHTBITDO_DEFAULT_PROFILE,
-        ProfileManager, TARANTULA_DEFAULT_PROFILE, default_profile_name_for_group,
+        ProfileManager, SWITCH_PRO_DEFAULT_PROFILE, TARANTULA_DEFAULT_PROFILE,
+        default_profile_name_for_group,
     },
 };
 
@@ -16,6 +17,7 @@ pub enum ControllerPreference {
     Auto,
     DualSense,
     Steam,
+    Nintendo,
     EightBitDo,
     Flydigi,
     GameSir,
@@ -27,6 +29,7 @@ impl ControllerPreference {
             Self::Auto => "Automatic",
             Self::DualSense => "DualSense",
             Self::Steam => "Steam Controller",
+            Self::Nintendo => "Nintendo",
             Self::EightBitDo => "8BitDo",
             Self::Flydigi => "Flydigi",
             Self::GameSir => "GameSir",
@@ -43,6 +46,8 @@ pub struct Settings {
     pub dualsense_profile: String,
     #[serde(default)]
     pub steam_profile: String,
+    #[serde(default)]
+    pub nintendo_profile: String,
     #[serde(default)]
     pub eightbitdo_profile: String,
     #[serde(default)]
@@ -68,6 +73,7 @@ impl Default for Settings {
             profile: String::new(),
             dualsense_profile: "Default".into(),
             steam_profile: "SteamDefault".into(),
+            nintendo_profile: SWITCH_PRO_DEFAULT_PROFILE.into(),
             eightbitdo_profile: EIGHTBITDO_DEFAULT_PROFILE.into(),
             flydigi_profile: APEX5_DEFAULT_PROFILE.into(),
             vader5_profile: crate::profiles::VADER5_DEFAULT_PROFILE.into(),
@@ -86,6 +92,7 @@ fn family_profile_group(family: ControllerFamily) -> ProfileGroup {
     match family {
         ControllerFamily::DualSense => ProfileGroup::DualSense,
         ControllerFamily::Steam => ProfileGroup::Steam,
+        ControllerFamily::Nintendo => ProfileGroup::SwitchPro,
         ControllerFamily::EightBitDo => ProfileGroup::EightBitDo,
         ControllerFamily::Flydigi => ProfileGroup::FlydigiApex5,
         ControllerFamily::GameSir => ProfileGroup::GameSirTarantulaPro,
@@ -109,6 +116,7 @@ impl Settings {
         for family in [
             ControllerFamily::DualSense,
             ControllerFamily::Steam,
+            ControllerFamily::Nintendo,
             ControllerFamily::EightBitDo,
             ControllerFamily::Flydigi,
             ControllerFamily::GameSir,
@@ -116,6 +124,7 @@ impl Settings {
             let slot = match family {
                 ControllerFamily::DualSense => &mut self.dualsense_profile,
                 ControllerFamily::Steam => &mut self.steam_profile,
+                ControllerFamily::Nintendo => &mut self.nintendo_profile,
                 ControllerFamily::EightBitDo => &mut self.eightbitdo_profile,
                 ControllerFamily::Flydigi => &mut self.flydigi_profile,
                 ControllerFamily::GameSir => &mut self.gamesir_profile,
@@ -140,6 +149,7 @@ impl Settings {
         let name = match group {
             ProfileGroup::DualSense => &self.dualsense_profile,
             ProfileGroup::Steam => &self.steam_profile,
+            ProfileGroup::SwitchPro => &self.nintendo_profile,
             ProfileGroup::EightBitDo => &self.eightbitdo_profile,
             ProfileGroup::FlydigiApex5 => &self.flydigi_profile,
             ProfileGroup::FlydigiVader5Pro => &self.vader5_profile,
@@ -156,6 +166,7 @@ impl Settings {
         match group {
             ProfileGroup::DualSense => self.dualsense_profile = name.to_string(),
             ProfileGroup::Steam => self.steam_profile = name.to_string(),
+            ProfileGroup::SwitchPro => self.nintendo_profile = name.to_string(),
             ProfileGroup::EightBitDo => self.eightbitdo_profile = name.to_string(),
             ProfileGroup::FlydigiApex5 => self.flydigi_profile = name.to_string(),
             ProfileGroup::FlydigiVader5Pro => self.vader5_profile = name.to_string(),
@@ -241,6 +252,7 @@ mod tests {
             ControllerPreference::Auto,
             ControllerPreference::DualSense,
             ControllerPreference::Steam,
+            ControllerPreference::Nintendo,
             ControllerPreference::EightBitDo,
             ControllerPreference::Flydigi,
             ControllerPreference::GameSir,
@@ -257,6 +269,7 @@ mod tests {
             serde_json::from_str(r#"{"theme_id":"default","profile":"Main"}"#).expect("parse");
         assert!(parsed.dualsense_profile.is_empty());
         assert!(parsed.steam_profile.is_empty());
+        assert!(parsed.nintendo_profile.is_empty());
         assert!(parsed.eightbitdo_profile.is_empty());
         assert!(parsed.flydigi_profile.is_empty());
         assert!(parsed.gamesir_profile.is_empty());
@@ -265,6 +278,7 @@ mod tests {
 
         assert_eq!(parsed.dualsense_profile, "Main");
         assert_eq!(parsed.steam_profile, "SteamDefault");
+        assert_eq!(parsed.nintendo_profile, SWITCH_PRO_DEFAULT_PROFILE);
         assert_eq!(parsed.eightbitdo_profile, EIGHTBITDO_DEFAULT_PROFILE);
         assert_eq!(parsed.flydigi_profile, APEX5_DEFAULT_PROFILE);
         assert_eq!(parsed.gamesir_profile, TARANTULA_DEFAULT_PROFILE);
@@ -277,6 +291,10 @@ mod tests {
         assert_eq!(
             parsed.remembered_profile(ProfileGroup::Steam),
             "SteamDefault"
+        );
+        assert_eq!(
+            parsed.remembered_profile(ProfileGroup::SwitchPro),
+            SWITCH_PRO_DEFAULT_PROFILE
         );
         assert_eq!(
             parsed.remembered_profile(ProfileGroup::FlydigiApex5),
@@ -307,6 +325,7 @@ mod tests {
 
         assert_eq!(parsed.dualsense_profile, "Default");
         assert_eq!(parsed.steam_profile, "SteamDefault");
+        assert_eq!(parsed.nintendo_profile, SWITCH_PRO_DEFAULT_PROFILE);
         assert_eq!(parsed.eightbitdo_profile, "Pro3");
         assert_eq!(parsed.flydigi_profile, APEX5_DEFAULT_PROFILE);
         assert_eq!(parsed.remembered_profile(ProfileGroup::EightBitDo), "Pro3");
@@ -328,6 +347,10 @@ mod tests {
             "SteamDefault"
         );
         assert_eq!(
+            parsed.remembered_profile(ProfileGroup::SwitchPro),
+            SWITCH_PRO_DEFAULT_PROFILE
+        );
+        assert_eq!(
             parsed.remembered_profile(ProfileGroup::EightBitDo),
             EIGHTBITDO_DEFAULT_PROFILE
         );
@@ -344,7 +367,7 @@ mod tests {
     #[test]
     fn migration_does_not_overwrite_existing_family_memory() {
         let mut parsed: Settings = serde_json::from_str(
-            r#"{"theme_id":"default","profile":"Main","dualsense_profile":"Main","steam_profile":"SteamMain","eightbitdo_profile":"Pro3","flydigi_profile":"Apex","vader5_profile":"Vader","gamesir_profile":"Tarantula"}"#,
+            r#"{"theme_id":"default","profile":"Main","dualsense_profile":"Main","steam_profile":"SteamMain","nintendo_profile":"SwitchMain","eightbitdo_profile":"Pro3","flydigi_profile":"Apex","vader5_profile":"Vader","gamesir_profile":"Tarantula"}"#,
         )
         .expect("parse");
 
@@ -352,6 +375,7 @@ mod tests {
 
         assert_eq!(parsed.dualsense_profile, "Main");
         assert_eq!(parsed.steam_profile, "SteamMain");
+        assert_eq!(parsed.nintendo_profile, "SwitchMain");
         assert_eq!(parsed.eightbitdo_profile, "Pro3");
         assert_eq!(parsed.flydigi_profile, "Apex");
         assert_eq!(parsed.vader5_profile, "Vader");
@@ -369,6 +393,7 @@ mod tests {
 
         assert_eq!(parsed.dualsense_profile, "Main");
         assert_eq!(parsed.steam_profile, "SteamMain");
+        assert_eq!(parsed.nintendo_profile, SWITCH_PRO_DEFAULT_PROFILE);
         assert_eq!(parsed.eightbitdo_profile, EIGHTBITDO_DEFAULT_PROFILE);
         assert_eq!(parsed.flydigi_profile, APEX5_DEFAULT_PROFILE);
         assert_eq!(parsed.gamesir_profile, TARANTULA_DEFAULT_PROFILE);
@@ -422,6 +447,7 @@ mod tests {
         assert_eq!(settings.profile, "SteamMain");
 
         settings.remember_profile(ProfileGroup::EightBitDo, "Pro3");
+        settings.remember_profile(ProfileGroup::SwitchPro, "SwitchMain");
         settings.remember_profile(ProfileGroup::FlydigiApex5, "Apex");
         settings.remember_profile(ProfileGroup::FlydigiVader5Pro, "Vader");
         assert_eq!(settings.remembered_profile(ProfileGroup::DualSense), "Main");
@@ -432,6 +458,10 @@ mod tests {
         assert_eq!(
             settings.remembered_profile(ProfileGroup::EightBitDo),
             "Pro3"
+        );
+        assert_eq!(
+            settings.remembered_profile(ProfileGroup::SwitchPro),
+            "SwitchMain"
         );
         assert_eq!(
             settings.remembered_profile(ProfileGroup::FlydigiApex5),
@@ -454,6 +484,10 @@ mod tests {
         assert_eq!(
             settings.remembered_profile(ProfileGroup::Steam),
             "SteamDefault"
+        );
+        assert_eq!(
+            settings.remembered_profile(ProfileGroup::SwitchPro),
+            SWITCH_PRO_DEFAULT_PROFILE
         );
         assert_eq!(
             settings.remembered_profile(ProfileGroup::EightBitDo),
@@ -533,6 +567,7 @@ mod tests {
         };
         settings.remember_profile(ProfileGroup::DualSense, "Main");
         settings.remember_profile(ProfileGroup::Steam, "TheFinals");
+        settings.remember_profile(ProfileGroup::SwitchPro, "SwitchMain");
         settings.remember_profile(ProfileGroup::EightBitDo, "Pro3");
         settings.remember_profile(ProfileGroup::FlydigiApex5, "Apex");
         settings.remember_profile(ProfileGroup::FlydigiVader5Pro, "Vader");
@@ -543,6 +578,10 @@ mod tests {
 
         assert_eq!(back.remembered_profile(ProfileGroup::DualSense), "Main");
         assert_eq!(back.remembered_profile(ProfileGroup::Steam), "TheFinals");
+        assert_eq!(
+            back.remembered_profile(ProfileGroup::SwitchPro),
+            "SwitchMain"
+        );
         assert_eq!(back.remembered_profile(ProfileGroup::EightBitDo), "Pro3");
         assert_eq!(back.remembered_profile(ProfileGroup::FlydigiApex5), "Apex");
         assert_eq!(
@@ -555,6 +594,7 @@ mod tests {
         );
         assert_eq!(back.vader5_profile, "Vader");
         assert_eq!(back.gamesir_profile, "Tarantula");
+        assert_eq!(back.nintendo_profile, "SwitchMain");
         assert_eq!(back.profile, "Tarantula");
         assert_eq!(back.controller_preference, ControllerPreference::Auto);
     }
@@ -580,6 +620,7 @@ mod tests {
     fn preference_labels_are_user_facing() {
         assert_eq!(ControllerPreference::Auto.label(), "Automatic");
         assert_eq!(ControllerPreference::Steam.label(), "Steam Controller");
+        assert_eq!(ControllerPreference::Nintendo.label(), "Nintendo");
         assert_eq!(ControllerPreference::EightBitDo.label(), "8BitDo");
         assert_eq!(ControllerPreference::Flydigi.label(), "Flydigi");
         assert_eq!(ControllerPreference::GameSir.label(), "GameSir");

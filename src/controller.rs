@@ -11,6 +11,7 @@ use crate::{
     eightbitdo::{self, EightBitDoPro3},
     gamesir::{self, GameSirTarantulaPro},
     inputs::{ControllerCapabilities, ControllerKind, ControllerState},
+    nintendo::{self, NintendoSwitchPro},
     settings::ControllerPreference,
     steam_controller::{self, SteamController, SteamPadHaptic, SteamPadSide},
 };
@@ -35,6 +36,7 @@ pub struct PolledInput {
 pub enum ControllerInner {
     DualSense(DualSense),
     Steam(SteamController),
+    Nintendo(NintendoSwitchPro),
     EightBitDo(EightBitDoPro3),
     Flydigi(Apex5),
     GameSir(GameSirTarantulaPro),
@@ -48,11 +50,12 @@ pub struct PhysicalController {
 pub use crate::inputs::ControllerFamily;
 
 /// Presence snapshot for all supported families. Auto selection prefers
-/// DualSense, then Steam, then 8BitDo, then Flydigi, then GameSir.
+/// DualSense, then Steam, then Nintendo, then 8BitDo, then Flydigi, then GameSir.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FamilyPresence {
     pub dualsense: bool,
     pub steam: bool,
+    pub nintendo: bool,
     pub eightbitdo: bool,
     pub flydigi: bool,
     pub gamesir: bool,
@@ -63,6 +66,7 @@ impl FamilyPresence {
         match family {
             ControllerFamily::DualSense => self.dualsense,
             ControllerFamily::Steam => self.steam,
+            ControllerFamily::Nintendo => self.nintendo,
             ControllerFamily::EightBitDo => self.eightbitdo,
             ControllerFamily::Flydigi => self.flydigi,
             ControllerFamily::GameSir => self.gamesir,
@@ -73,6 +77,7 @@ impl FamilyPresence {
         [
             ControllerFamily::DualSense,
             ControllerFamily::Steam,
+            ControllerFamily::Nintendo,
             ControllerFamily::EightBitDo,
             ControllerFamily::Flydigi,
             ControllerFamily::GameSir,
@@ -93,6 +98,7 @@ pub fn requested_family(preference: ControllerPreference) -> Option<ControllerFa
         ControllerPreference::Auto => None,
         ControllerPreference::DualSense => Some(ControllerFamily::DualSense),
         ControllerPreference::Steam => Some(ControllerFamily::Steam),
+        ControllerPreference::Nintendo => Some(ControllerFamily::Nintendo),
         ControllerPreference::EightBitDo => Some(ControllerFamily::EightBitDo),
         ControllerPreference::Flydigi => Some(ControllerFamily::Flydigi),
         ControllerPreference::GameSir => Some(ControllerFamily::GameSir),
@@ -103,6 +109,8 @@ pub fn requested_family(preference: ControllerPreference) -> Option<ControllerFa
 pub enum DeviceClass {
     Controller(ControllerFamily),
     SkippedSteamInterface,
+    SkippedNintendoModel,
+    SkippedNintendoReceiverMode,
     SkippedEightBitDoReceiver,
     SkippedEightBitDoModel,
     SkippedFlydigiModel,
@@ -114,6 +122,16 @@ pub enum DeviceClass {
 pub fn classify_device(vendor_id: u16, product_id: u16, interface_number: i32) -> DeviceClass {
     if vendor_id == DS_VID && matches!(product_id, DS_PID | DSE_PID) {
         return DeviceClass::Controller(ControllerFamily::DualSense);
+    }
+    if nintendo::is_nintendo_vid(vendor_id) {
+        return if nintendo::is_supported_pid(product_id) {
+            DeviceClass::Controller(ControllerFamily::Nintendo)
+        } else {
+            DeviceClass::SkippedNintendoModel
+        };
+    }
+    if nintendo::is_receiver_update_mode(vendor_id, product_id) {
+        return DeviceClass::SkippedNintendoReceiverMode;
     }
     if steam_controller::is_steam_vid(vendor_id) && steam_controller::is_steam_pid(product_id) {
         return if steam_controller::is_controller_interface(product_id, interface_number) {
@@ -173,6 +191,7 @@ pub fn select_family(
             presence.dualsense.then_some(ControllerFamily::DualSense)
         }
         ControllerPreference::Steam => presence.steam.then_some(ControllerFamily::Steam),
+        ControllerPreference::Nintendo => presence.nintendo.then_some(ControllerFamily::Nintendo),
         ControllerPreference::EightBitDo => {
             presence.eightbitdo.then_some(ControllerFamily::EightBitDo)
         }
@@ -222,6 +241,14 @@ pub fn device_label_for(vendor_id: u16, product_id: u16) -> String {
     }
     if steam_controller::is_steam_vid(vendor_id) {
         return ControllerFamily::Steam.label().to_string();
+    }
+    if nintendo::is_nintendo_vid(vendor_id) {
+        return if nintendo::is_supported_pid(product_id) {
+            "Nintendo Switch Pro Controller"
+        } else {
+            ControllerFamily::Nintendo.label()
+        }
+        .to_string();
     }
     if eightbitdo::is_eightbitdo_vid(vendor_id) {
         return if eightbitdo::is_supported_pid(product_id) {
@@ -317,7 +344,17 @@ pub fn scan_devices(api: &HidApi) -> (Vec<DetectedDevice>, Vec<SkippedDevice>) {
     for entry in entries {
         match classify_device(entry.vendor_id, entry.product_id, entry.interface_number) {
             DeviceClass::Controller(family) => {
-                let identity = entry.serial.clone().unwrap_or_else(|| entry.path.clone());
+                let mut serial = entry.serial.clone();
+                let mut identity = serial.clone().unwrap_or_else(|| entry.path.clone());
+                if family == ControllerFamily::Nintendo {
+                    if let Some(mac) = nintendo::mac_from_hid_path(&entry.path) {
+                        serial = Some(mac.clone());
+                        identity = mac;
+                    } else {
+                        serial = None;
+                        identity = entry.path.clone();
+                    }
+                }
                 let transport = match family {
                     ControllerFamily::DualSense => {
                         if entry.is_bluetooth {
@@ -329,6 +366,13 @@ pub fn scan_devices(api: &HidApi) -> (Vec<DetectedDevice>, Vec<SkippedDevice>) {
                     ControllerFamily::Steam => {
                         steam_controller::transport_for(entry.product_id, entry.interface_number)
                             .label()
+                    }
+                    ControllerFamily::Nintendo => {
+                        if entry.is_bluetooth {
+                            "Bluetooth".to_string()
+                        } else {
+                            "USB".to_string()
+                        }
                     }
                     ControllerFamily::EightBitDo => {
                         if entry.is_bluetooth {
@@ -345,7 +389,7 @@ pub fn scan_devices(api: &HidApi) -> (Vec<DetectedDevice>, Vec<SkippedDevice>) {
                     vendor_id: entry.vendor_id,
                     product_id: entry.product_id,
                     interface_number: entry.interface_number,
-                    serial: entry.serial,
+                    serial,
                     identity,
                     path: entry.path,
                     transport,
@@ -363,6 +407,28 @@ pub fn scan_devices(api: &HidApi) -> (Vec<DetectedDevice>, Vec<SkippedDevice>) {
                     serial: entry.serial,
                     path: entry.path,
                     reason,
+                });
+            }
+            DeviceClass::SkippedNintendoModel => {
+                skipped.push(SkippedDevice {
+                    vendor_id: entry.vendor_id,
+                    product_id: entry.product_id,
+                    interface_number: entry.interface_number,
+                    serial: entry.serial,
+                    path: entry.path,
+                    reason: nintendo::skip_reason(entry.product_id)
+                        .unwrap_or("unsupported Nintendo controller")
+                        .to_string(),
+                });
+            }
+            DeviceClass::SkippedNintendoReceiverMode => {
+                skipped.push(SkippedDevice {
+                    vendor_id: entry.vendor_id,
+                    product_id: entry.product_id,
+                    interface_number: entry.interface_number,
+                    serial: entry.serial,
+                    path: entry.path,
+                    reason: nintendo::receiver_update_reason().to_string(),
                 });
             }
             DeviceClass::SkippedEightBitDoReceiver => {
@@ -454,6 +520,7 @@ pub fn present_families(api: &HidApi, selector: Option<&str>) -> FamilyPresence 
         Some(selector) => match device.family {
             ControllerFamily::DualSense => device.serial.as_deref() == Some(selector),
             ControllerFamily::Steam
+            | ControllerFamily::Nintendo
             | ControllerFamily::EightBitDo
             | ControllerFamily::Flydigi
             | ControllerFamily::GameSir => {
@@ -469,6 +536,9 @@ pub fn present_families(api: &HidApi, selector: Option<&str>) -> FamilyPresence 
         steam: devices
             .iter()
             .any(|d| d.family == ControllerFamily::Steam && matches(d)),
+        nintendo: devices
+            .iter()
+            .any(|d| d.family == ControllerFamily::Nintendo && matches(d)),
         eightbitdo: devices
             .iter()
             .any(|d| d.family == ControllerFamily::EightBitDo && matches(d)),
@@ -721,6 +791,26 @@ pub fn inventory_rows(
         });
     }
 
+    let nintendo: Vec<&DetectedDevice> = devices
+        .iter()
+        .filter(|device| device.family == ControllerFamily::Nintendo)
+        .collect();
+    if let Some(chosen) = nintendo
+        .iter()
+        .find(|device| identity_matches(device, active_identity))
+        .or_else(|| nintendo.first())
+    {
+        rows.push(FamilyRow {
+            family: ControllerFamily::Nintendo,
+            label: chosen.label(),
+            active: active_family == Some(ControllerFamily::Nintendo),
+            live: true,
+            receiver_only: false,
+            transport: Some(chosen.transport.clone()),
+            identity: Some(chosen.identity.clone()),
+        });
+    }
+
     let eightbitdo: Vec<&DetectedDevice> = devices
         .iter()
         .filter(|device| device.family == ControllerFamily::EightBitDo)
@@ -788,16 +878,18 @@ fn no_controller_error(selector: Option<&str>) -> anyhow::Error {
     match selector {
         Some(selector) => anyhow!(
             "No supported controller '{}' found. Connect a DualSense, DualSense Edge, Steam \
-             Controller (2026), 8BitDo Pro 3 in D mode, a Flydigi Apex 5 / Vader 5 Pro in \
-             wired PC mode, or a GameSir Tarantula Pro through its 2.4 GHz dongle in XInput/PC \
-             mode.",
+             Controller (2026), Nintendo Switch Pro Controller through its receiver in Switch Pro \
+             mode (it may briefly appear as 1a34:f517 update mode), 8BitDo Pro 3 in D mode, a \
+             Flydigi Apex 5 / Vader 5 Pro in wired PC mode, or a GameSir Tarantula Pro through \
+             its 2.4 GHz dongle in XInput/PC mode.",
             selector
         ),
         None => anyhow!(
             "No supported controller found. Connect a DualSense, DualSense Edge, Steam \
-             Controller (2026), 8BitDo Pro 3 in D mode, a Flydigi Apex 5 / Vader 5 Pro in \
-             wired PC mode, or a GameSir Tarantula Pro through its 2.4 GHz dongle in XInput/PC \
-             mode."
+             Controller (2026), Nintendo Switch Pro Controller through its receiver in Switch Pro \
+             mode (it may briefly appear as 1a34:f517 update mode), 8BitDo Pro 3 in D mode, a \
+             Flydigi Apex 5 / Vader 5 Pro in wired PC mode, or a GameSir Tarantula Pro through \
+             its 2.4 GHz dongle in XInput/PC mode."
         ),
     }
 }
@@ -848,6 +940,9 @@ impl PhysicalController {
                 }
                 ControllerFamily::Steam => {
                     SteamController::new(api, selector).map(Self::from_steam)
+                }
+                ControllerFamily::Nintendo => {
+                    NintendoSwitchPro::new(api, selector).map(Self::from_nintendo)
                 }
                 ControllerFamily::EightBitDo => {
                     EightBitDoPro3::new(api, selector).map(Self::from_eightbitdo)
@@ -903,6 +998,26 @@ impl PhysicalController {
         };
         Self {
             inner: ControllerInner::Steam(device),
+            info,
+        }
+    }
+
+    fn from_nintendo(device: NintendoSwitchPro) -> Self {
+        let info = ControllerInfo {
+            serial: device.serial().to_string(),
+            identity: device.identity().to_string(),
+            vendor_id: device.vendor_id(),
+            product_id: device.product_id(),
+            kind: ControllerKind::SwitchPro,
+            is_bluetooth: device.is_bluetooth(),
+            transport: if device.is_bluetooth() {
+                "Bluetooth".to_string()
+            } else {
+                "USB".to_string()
+            },
+        };
+        Self {
+            inner: ControllerInner::Nintendo(device),
             info,
         }
     }
@@ -1005,6 +1120,14 @@ impl PhysicalController {
                     disconnected: polled.disconnected,
                 }))
             }
+            ControllerInner::Nintendo(device) => {
+                let polled = device.poll_latest_input()?;
+                Ok(polled.map(|state| PolledInput {
+                    state,
+                    battery: None,
+                    disconnected: false,
+                }))
+            }
             ControllerInner::EightBitDo(device) => {
                 let polled = device.poll_latest_input()?;
                 Ok(polled.map(|polled| PolledInput {
@@ -1036,6 +1159,7 @@ impl PhysicalController {
         match &mut self.inner {
             ControllerInner::DualSense(device) => device.get_input_state(),
             ControllerInner::Steam(device) => device.get_input_state(),
+            ControllerInner::Nintendo(device) => device.get_input_state(),
             ControllerInner::EightBitDo(device) => device.get_input_state(),
             ControllerInner::Flydigi(device) => device.get_input_state(),
             ControllerInner::GameSir(device) => device.get_input_state(),
@@ -1046,6 +1170,7 @@ impl PhysicalController {
         match &mut self.inner {
             ControllerInner::DualSense(device) => device.get_battery(),
             ControllerInner::Steam(device) => device.get_battery(),
+            ControllerInner::Nintendo(device) => device.get_battery(),
             ControllerInner::EightBitDo(device) => device.get_battery(),
             ControllerInner::Flydigi(device) => device.get_battery(),
             ControllerInner::GameSir(device) => device.get_battery(),
@@ -1056,6 +1181,7 @@ impl PhysicalController {
         match &self.inner {
             ControllerInner::DualSense(device) => device.get_firmware_info(),
             ControllerInner::Steam(device) => device.get_firmware_info(),
+            ControllerInner::Nintendo(device) => device.get_firmware_info(),
             ControllerInner::EightBitDo(device) => device.get_firmware_info(),
             ControllerInner::Flydigi(device) => device.get_firmware_info(),
             ControllerInner::GameSir(device) => device.get_firmware_info(),
@@ -1073,6 +1199,12 @@ impl PhysicalController {
             }
             ControllerInner::Steam(_) => {
                 bail!("Firmware updates are not supported for the Steam Controller in gyro4u")
+            }
+            ControllerInner::Nintendo(_) => {
+                bail!(
+                    "Firmware updates are not supported for the Nintendo Switch Pro Controller in \
+                     gyro4u"
+                )
             }
             ControllerInner::EightBitDo(_) => {
                 bail!("Firmware updates are not supported for the 8BitDo Pro 3 in gyro4u")
@@ -1096,6 +1228,7 @@ impl PhysicalController {
         match &self.inner {
             ControllerInner::DualSense(device) => device.set_update_mode(active),
             ControllerInner::Steam(device) => device.set_update_mode(active),
+            ControllerInner::Nintendo(device) => device.set_update_mode(active),
             ControllerInner::EightBitDo(device) => device.set_update_mode(active),
             ControllerInner::Flydigi(device) => device.set_update_mode(active),
             ControllerInner::GameSir(device) => device.set_update_mode(active),
@@ -1106,6 +1239,7 @@ impl PhysicalController {
         match &mut self.inner {
             ControllerInner::DualSense(_) => Ok(()),
             ControllerInner::Steam(device) => device.set_motion(enabled),
+            ControllerInner::Nintendo(device) => device.set_motion(enabled),
             ControllerInner::EightBitDo(device) => device.set_motion(enabled),
             ControllerInner::Flydigi(device) => device.set_motion(enabled),
             ControllerInner::GameSir(device) => device.set_motion(enabled),
@@ -1116,6 +1250,7 @@ impl PhysicalController {
         match &mut self.inner {
             ControllerInner::DualSense(_) => Ok(()),
             ControllerInner::Steam(device) => device.force_motion(enabled),
+            ControllerInner::Nintendo(device) => device.force_motion(enabled),
             ControllerInner::EightBitDo(device) => device.force_motion(enabled),
             ControllerInner::Flydigi(device) => device.force_motion(enabled),
             ControllerInner::GameSir(device) => device.force_motion(enabled),
@@ -1127,7 +1262,9 @@ impl PhysicalController {
             ControllerInner::Steam(device) => device.set_restore_on_drop(enabled),
             ControllerInner::Flydigi(device) => device.set_restore_on_drop(enabled),
             ControllerInner::GameSir(device) => device.set_restore_on_drop(enabled),
-            ControllerInner::DualSense(_) | ControllerInner::EightBitDo(_) => {}
+            ControllerInner::DualSense(_)
+            | ControllerInner::Nintendo(_)
+            | ControllerInner::EightBitDo(_) => {}
         }
     }
 
@@ -1136,7 +1273,9 @@ impl PhysicalController {
             ControllerInner::Steam(device) => device.prepare_handoff(),
             ControllerInner::Flydigi(device) => device.prepare_handoff(),
             ControllerInner::GameSir(device) => device.prepare_handoff(),
-            ControllerInner::DualSense(_) | ControllerInner::EightBitDo(_) => {}
+            ControllerInner::DualSense(_)
+            | ControllerInner::Nintendo(_)
+            | ControllerInner::EightBitDo(_) => {}
         }
     }
 
@@ -1144,6 +1283,7 @@ impl PhysicalController {
         match &mut self.inner {
             ControllerInner::DualSense(device) => device.set_lightbar(r, g, b, brightness),
             ControllerInner::Steam(device) => device.set_lightbar(r, g, b, brightness),
+            ControllerInner::Nintendo(device) => device.set_lightbar(r, g, b, brightness),
             ControllerInner::EightBitDo(device) => device.set_lightbar(r, g, b, brightness),
             ControllerInner::Flydigi(device) => device.set_lightbar(r, g, b, brightness),
             ControllerInner::GameSir(device) => device.set_lightbar(r, g, b, brightness),
@@ -1154,6 +1294,7 @@ impl PhysicalController {
         match &mut self.inner {
             ControllerInner::DualSense(device) => device.set_lightbar_enabled(enabled),
             ControllerInner::Steam(device) => device.set_lightbar_enabled(enabled),
+            ControllerInner::Nintendo(device) => device.set_lightbar_enabled(enabled),
             ControllerInner::EightBitDo(device) => device.set_lightbar_enabled(enabled),
             ControllerInner::Flydigi(device) => device.set_lightbar_enabled(enabled),
             ControllerInner::GameSir(device) => device.set_lightbar_enabled(enabled),
@@ -1164,6 +1305,7 @@ impl PhysicalController {
         match &mut self.inner {
             ControllerInner::DualSense(device) => device.set_player_leds(leds),
             ControllerInner::Steam(device) => device.set_player_leds(leds),
+            ControllerInner::Nintendo(device) => device.set_player_leds(leds),
             ControllerInner::EightBitDo(device) => device.set_player_leds(leds),
             ControllerInner::Flydigi(device) => device.set_player_leds(leds),
             ControllerInner::GameSir(device) => device.set_player_leds(leds),
@@ -1174,6 +1316,7 @@ impl PhysicalController {
         match &mut self.inner {
             ControllerInner::DualSense(device) => device.set_mic(enabled),
             ControllerInner::Steam(device) => device.set_mic(enabled),
+            ControllerInner::Nintendo(device) => device.set_mic(enabled),
             ControllerInner::EightBitDo(device) => device.set_mic(enabled),
             ControllerInner::Flydigi(device) => device.set_mic(enabled),
             ControllerInner::GameSir(device) => device.set_mic(enabled),
@@ -1184,6 +1327,7 @@ impl PhysicalController {
         match &mut self.inner {
             ControllerInner::DualSense(device) => device.set_mic_led(state),
             ControllerInner::Steam(device) => device.set_mic_led(state),
+            ControllerInner::Nintendo(device) => device.set_mic_led(state),
             ControllerInner::EightBitDo(device) => device.set_mic_led(state),
             ControllerInner::Flydigi(device) => device.set_mic_led(state),
             ControllerInner::GameSir(device) => device.set_mic_led(state),
@@ -1198,6 +1342,7 @@ impl PhysicalController {
         match &mut self.inner {
             ControllerInner::DualSense(device) => device.set_trigger_effects(left, right),
             ControllerInner::Steam(device) => device.set_trigger_effects(left, right),
+            ControllerInner::Nintendo(device) => device.set_trigger_effects(left, right),
             ControllerInner::EightBitDo(device) => device.set_trigger_effects(left, right),
             ControllerInner::Flydigi(device) => device.set_trigger_effects(left, right),
             ControllerInner::GameSir(device) => device.set_trigger_effects(left, right),
@@ -1216,6 +1361,9 @@ impl PhysicalController {
                 device.set_trigger_effect(left, right, mode, params)
             }
             ControllerInner::Steam(device) => device.set_trigger_effect(left, right, mode, params),
+            ControllerInner::Nintendo(device) => {
+                device.set_trigger_effect(left, right, mode, params)
+            }
             ControllerInner::EightBitDo(device) => {
                 device.set_trigger_effect(left, right, mode, params)
             }
@@ -1232,6 +1380,7 @@ impl PhysicalController {
         match &mut self.inner {
             ControllerInner::DualSense(device) => device.set_trigger_off(),
             ControllerInner::Steam(device) => device.set_trigger_off(),
+            ControllerInner::Nintendo(device) => device.set_trigger_off(),
             ControllerInner::EightBitDo(device) => device.set_trigger_off(),
             ControllerInner::Flydigi(device) => device.set_trigger_off(),
             ControllerInner::GameSir(device) => device.set_trigger_off(),
@@ -1242,6 +1391,7 @@ impl PhysicalController {
         match &mut self.inner {
             ControllerInner::DualSense(device) => device.set_vibration(rumble, trigger),
             ControllerInner::Steam(device) => device.set_vibration(rumble, trigger),
+            ControllerInner::Nintendo(device) => device.set_vibration(rumble, trigger),
             ControllerInner::EightBitDo(device) => device.set_vibration(rumble, trigger),
             ControllerInner::Flydigi(device) => device.set_vibration(rumble, trigger),
             ControllerInner::GameSir(device) => device.set_vibration(rumble, trigger),
@@ -1252,6 +1402,7 @@ impl PhysicalController {
         match &mut self.inner {
             ControllerInner::DualSense(device) => device.set_rumble(left, right),
             ControllerInner::Steam(device) => device.set_rumble(left, right),
+            ControllerInner::Nintendo(device) => device.set_rumble(left, right),
             ControllerInner::EightBitDo(device) => device.set_rumble(left, right),
             ControllerInner::Flydigi(device) => device.set_rumble(left, right),
             ControllerInner::GameSir(device) => device.set_rumble(left, right),
@@ -1262,6 +1413,7 @@ impl PhysicalController {
         match &mut self.inner {
             ControllerInner::DualSense(device) => device.set_haptics(samples),
             ControllerInner::Steam(device) => device.set_haptics(samples),
+            ControllerInner::Nintendo(device) => device.set_haptics(samples),
             ControllerInner::EightBitDo(device) => device.set_haptics(samples),
             ControllerInner::Flydigi(device) => device.set_haptics(samples),
             ControllerInner::GameSir(device) => device.set_haptics(samples),
@@ -1279,6 +1431,9 @@ impl PhysicalController {
                 bail!("Steam Controller pad haptics are not supported on DualSense")
             }
             ControllerInner::Steam(device) => device.haptic_command(side, haptic, gain_db),
+            ControllerInner::Nintendo(_) => {
+                bail!("Steam Controller pad haptics are not supported on the Nintendo Switch Pro")
+            }
             ControllerInner::EightBitDo(_) => {
                 bail!("Steam Controller pad haptics are not supported on the 8BitDo Pro 3")
             }
@@ -1301,6 +1456,7 @@ impl PhysicalController {
         match &mut self.inner {
             ControllerInner::DualSense(device) => device.set_speaker(mode),
             ControllerInner::Steam(device) => device.set_speaker(mode),
+            ControllerInner::Nintendo(device) => device.set_speaker(mode),
             ControllerInner::EightBitDo(device) => device.set_speaker(mode),
             ControllerInner::Flydigi(device) => device.set_speaker(mode),
             ControllerInner::GameSir(device) => device.set_speaker(mode),
@@ -1311,6 +1467,7 @@ impl PhysicalController {
         match &mut self.inner {
             ControllerInner::DualSense(device) => device.set_volume(volume),
             ControllerInner::Steam(device) => device.set_volume(volume),
+            ControllerInner::Nintendo(device) => device.set_volume(volume),
             ControllerInner::EightBitDo(device) => device.set_volume(volume),
             ControllerInner::Flydigi(device) => device.set_volume(volume),
             ControllerInner::GameSir(device) => device.set_volume(volume),
@@ -1328,6 +1485,8 @@ pub fn is_present(api: &HidApi, identity: &str) -> bool {
                 info.product_id(),
                 info.interface_number(),
             );
+        let is_nintendo = nintendo::is_nintendo_vid(info.vendor_id())
+            && nintendo::is_supported_pid(info.product_id());
         let is_eightbitdo = eightbitdo::is_eightbitdo_vid(info.vendor_id())
             && eightbitdo::is_supported_pid(info.product_id());
         let is_flydigi = apex5::is_flydigi_vid(info.vendor_id())
@@ -1336,8 +1495,22 @@ pub fn is_present(api: &HidApi, identity: &str) -> bool {
         let is_gamesir = gamesir::is_gamesir_vid(info.vendor_id())
             && gamesir::is_supported_pid(info.product_id())
             && gamesir::is_controller_interface(info.product_id(), info.interface_number());
-        if !is_dualsense && !is_steam && !is_eightbitdo && !is_flydigi && !is_gamesir {
+        if !is_dualsense
+            && !is_steam
+            && !is_nintendo
+            && !is_eightbitdo
+            && !is_flydigi
+            && !is_gamesir
+        {
             return false;
+        }
+        if is_nintendo {
+            let path = info.path().to_string_lossy();
+            if path == identity
+                || nintendo::mac_from_hid_path(&path).is_some_and(|mac| mac == identity)
+            {
+                return true;
+            }
         }
         info.serial_number()
             .is_some_and(|serial| serial == identity)
@@ -1412,6 +1585,9 @@ pub fn format_device_report(api: &HidApi, preference: ControllerPreference) -> S
     let steam = devices
         .iter()
         .any(|device| device.family == ControllerFamily::Steam);
+    let nintendo = devices
+        .iter()
+        .any(|device| device.family == ControllerFamily::Nintendo);
     let eightbitdo = devices
         .iter()
         .any(|device| device.family == ControllerFamily::EightBitDo);
@@ -1424,6 +1600,7 @@ pub fn format_device_report(api: &HidApi, preference: ControllerPreference) -> S
     let presence = FamilyPresence {
         dualsense,
         steam,
+        nintendo,
         eightbitdo,
         flydigi,
         gamesir,
@@ -1437,6 +1614,14 @@ pub fn format_device_report(api: &HidApi, preference: ControllerPreference) -> S
     if steam {
         out.push_str(
             "Note: puck/receiver slots are probed for a live controller at connect time.\n",
+        );
+    }
+    if nintendo {
+        out.push_str(
+            "Note: the Nintendo Switch Pro Controller is supported natively over evdev in Switch \
+             Pro mode (057e:2009). An idle receiver may briefly appear as 1a34:f517 update mode \
+             and reconnect with new event nodes. ZL/ZR are digital, battery is coarse, and \
+             rumble, LEDs, and firmware updates are not supported.\n",
         );
     }
     if eightbitdo {
@@ -1470,6 +1655,7 @@ mod tests {
         FamilyPresence {
             dualsense,
             steam,
+            nintendo: false,
             eightbitdo,
             flydigi: false,
             gamesir: false,
@@ -1485,8 +1671,20 @@ mod tests {
         FamilyPresence {
             dualsense,
             steam,
+            nintendo: false,
             eightbitdo,
             flydigi,
+            gamesir: false,
+        }
+    }
+
+    fn presence_with_nintendo(nintendo: bool) -> FamilyPresence {
+        FamilyPresence {
+            dualsense: false,
+            steam: false,
+            nintendo,
+            eightbitdo: false,
+            flydigi: false,
             gamesir: false,
         }
     }
@@ -1525,6 +1723,7 @@ mod tests {
         FamilyPresence {
             dualsense,
             steam,
+            nintendo: false,
             eightbitdo,
             flydigi,
             gamesir,
@@ -1785,6 +1984,10 @@ mod tests {
             Some(ControllerFamily::Steam)
         );
         assert_eq!(
+            requested_family(ControllerPreference::Nintendo),
+            Some(ControllerFamily::Nintendo)
+        );
+        assert_eq!(
             requested_family(ControllerPreference::EightBitDo),
             Some(ControllerFamily::EightBitDo)
         );
@@ -1799,6 +2002,101 @@ mod tests {
     }
 
     #[test]
+    fn auto_selects_nintendo_when_only_nintendo_present() {
+        assert_eq!(
+            select_family(ControllerPreference::Auto, presence_with_nintendo(true)),
+            Some(ControllerFamily::Nintendo)
+        );
+        assert_eq!(
+            select_family(ControllerPreference::Nintendo, presence_with_nintendo(true)),
+            Some(ControllerFamily::Nintendo)
+        );
+        assert_eq!(
+            select_family(
+                ControllerPreference::Nintendo,
+                presence_with_nintendo(false)
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn auto_priority_places_nintendo_between_steam_and_eightbitdo() {
+        let presence = FamilyPresence {
+            dualsense: false,
+            steam: false,
+            nintendo: true,
+            eightbitdo: true,
+            flydigi: true,
+            gamesir: true,
+        };
+        assert_eq!(
+            select_family(ControllerPreference::Auto, presence),
+            Some(ControllerFamily::Nintendo)
+        );
+        let presence = FamilyPresence {
+            steam: true,
+            ..presence
+        };
+        assert_eq!(
+            select_family(ControllerPreference::Auto, presence),
+            Some(ControllerFamily::Steam)
+        );
+    }
+
+    #[test]
+    fn nintendo_classification_separates_pro_and_receiver_update_mode() {
+        use crate::nintendo::{AOLION_UPDATE_PID, AOLION_VID, NINTENDO_VID, SWITCH_PRO_PID};
+
+        assert_eq!(
+            classify_device(NINTENDO_VID, SWITCH_PRO_PID, 0),
+            DeviceClass::Controller(ControllerFamily::Nintendo)
+        );
+        assert_eq!(
+            classify_device(NINTENDO_VID, 0x2007, 0),
+            DeviceClass::SkippedNintendoModel
+        );
+        assert_eq!(
+            classify_device(AOLION_VID, AOLION_UPDATE_PID, 0),
+            DeviceClass::SkippedNintendoReceiverMode
+        );
+        assert_eq!(
+            classify_device(AOLION_VID, 0x1234, 0),
+            DeviceClass::Unrelated
+        );
+        assert_eq!(
+            device_label_for(NINTENDO_VID, SWITCH_PRO_PID),
+            "Nintendo Switch Pro Controller"
+        );
+        assert_eq!(device_label_for(NINTENDO_VID, 0x2007), "Nintendo");
+    }
+
+    #[test]
+    fn nintendo_adds_a_live_family_row_with_the_mac_identity() {
+        let pad = detected(
+            ControllerFamily::Nintendo,
+            crate::nintendo::SWITCH_PRO_PID,
+            0,
+            Some("98:B6:E9:08:67:78"),
+            "/dev/hidraw21",
+        );
+
+        let rows = inventory_rows(
+            &[pad],
+            Some(ControllerFamily::Nintendo),
+            Some("98:B6:E9:08:67:78"),
+            None,
+        );
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].family, ControllerFamily::Nintendo);
+        assert_eq!(rows[0].label, "Nintendo Switch Pro Controller");
+        assert!(rows[0].active && rows[0].live);
+        assert_eq!(rows[0].transport.as_deref(), Some("USB"));
+        assert_eq!(rows[0].identity.as_deref(), Some("98:B6:E9:08:67:78"));
+    }
+
+    #[test]
     fn family_of_kind_maps_edge_pro3_and_flydigi_models() {
         assert_eq!(
             family_of_kind(ControllerKind::DualSenseEdge),
@@ -1807,6 +2105,10 @@ mod tests {
         assert_eq!(
             family_of_kind(ControllerKind::SteamController),
             ControllerFamily::Steam
+        );
+        assert_eq!(
+            family_of_kind(ControllerKind::SwitchPro),
+            ControllerFamily::Nintendo
         );
         assert_eq!(
             family_of_kind(ControllerKind::EightBitDoPro3),
@@ -1832,6 +2134,7 @@ mod tests {
             ControllerPreference::Auto,
             ControllerPreference::DualSense,
             ControllerPreference::Steam,
+            ControllerPreference::Nintendo,
             ControllerPreference::EightBitDo,
             ControllerPreference::Flydigi,
             ControllerPreference::GameSir,
@@ -2060,6 +2363,7 @@ mod tests {
             vendor_id: match family {
                 ControllerFamily::DualSense => DS_VID,
                 ControllerFamily::Steam => crate::steam_controller::STEAM_VID,
+                ControllerFamily::Nintendo => crate::nintendo::NINTENDO_VID,
                 ControllerFamily::EightBitDo => crate::eightbitdo::EIGHTBITDO_VID,
                 ControllerFamily::Flydigi => crate::apex5::FLYDIGI_VID,
                 ControllerFamily::GameSir => crate::gamesir::GAMESIR_VID,

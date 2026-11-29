@@ -2,7 +2,7 @@
 
 # Gyro4U
 
-Native Linux GUI tool for configuring DualSense controllers, the 2026 Steam Controller, the 8BitDo Pro 3, the Flydigi Apex 5 and Vader 5 Pro, and the GameSir Tarantula Pro. Windows builds are available as an early preview — see [Windows](#windows-early-preview).
+Native Linux GUI tool for configuring DualSense controllers, the 2026 Steam Controller, the Nintendo Switch Pro Controller, the 8BitDo Pro 3, the Flydigi Apex 5 and Vader 5 Pro, and the GameSir Tarantula Pro. Windows builds are available as an early preview — see [Windows](#windows-early-preview).
 
 > [!note]
 > **DualSense Edge** is supported and tested, including the Edge paddles and Fn buttons.
@@ -38,12 +38,23 @@ Native Linux GUI tool for configuring DualSense controllers, the 2026 Steam Cont
 > function and is not a host input. RGB, firmware updates, adaptive triggers,
 > and device-side profile writing are not supported. The wired `3537:1050`
 > mode is not supported yet; use the 2.4 GHz dongle.
+>
+> **Nintendo Switch Pro Controller** (`057E:2009`) is supported natively on
+> Linux through the kernel `hid-nintendo` evdev gamepad and IMU nodes when the
+> controller or receiver is in Switch Pro mode. Gyro4U uses the stable controller
+> MAC for identity and re-resolves event nodes after hotplug. The 2.4 GHz
+> receiver may briefly re-enumerate as `1A34:F517` "Receiver Update" while idle;
+> it reconnects automatically when the controller wakes. ZL/ZR are digital
+> buttons (the Pro Controller has no analog triggers). Battery reporting is
+> coarse (`Critical`/`Low`/`Normal`/`High`/`Full`) because the kernel exposes no
+> percentage. Rumble, LEDs, firmware updates, SL/SR, and the on-controller back
+> buttons are not supported.
 
 > [!warning]
-> gyro4u talks to the controller directly over HID. Close Steam Input (or disable
-> Steam's controller support for this device) before connecting, or both clients
-> will fight over lizard mode and input. gyro4u cannot claim exclusive ownership
-> while Steam Input is active.
+> gyro4u talks to controllers directly over HID or evdev. Close Steam Input (or
+> disable Steam's controller support for this device) before connecting, or both
+> clients will fight over lizard mode and input. gyro4u cannot claim exclusive
+> ownership while Steam Input is active.
 
 Gyro4U is based on [DS4U](https://git.yokai.digital/deadYokai/ds4u) by deadYokai
 ([GitHub mirror](https://github.com/deadYokai/ds4u)).
@@ -59,10 +70,15 @@ Gyro4U is based on [DS4U](https://git.yokai.digital/deadYokai/ds4u) by deadYokai
 - Safe read-only Steam receiver probing (daemon) detects a controller waking in
   an idle puck/receiver slot within ~1 s, without changing controller state
 - Controller switcher in the top bar (`Automatic`, `DualSense`, `Steam
-  Controller`, `8BitDo`, `Flydigi`, or `GameSir`); `Automatic` prefers DualSense,
-  then Steam, then 8BitDo, then Flydigi, then GameSir when several are present,
-  and family switches retry until the requested controller is available
+  Controller`, `Nintendo`, `8BitDo`, `Flydigi`, or `GameSir`); `Automatic`
+  prefers DualSense, then Steam, then Nintendo, then 8BitDo, then Flydigi, then
+  GameSir when several are present, and family switches retry until the
+  requested controller is available
 - DualSense Edge paddles and Fn buttons
+- Nintendo Switch Pro Controller: A/B/X/Y, D-pad, both sticks, L/R, digital
+  ZL/ZR, L3/R3, Minus/Plus/Home/Capture; gyro and accelerometer through the
+  gyro-to-mouse pipeline; coarse battery/charging; hotplug across receiver idle
+  and update-mode re-enumeration
 - 8BitDo Pro 3: A/B/X/Y, D-pad, sticks, L1/R1/L2/R2, L3/R3, Create/Options/Home,
   and the L4/R4/PL/PR extra buttons; basic left/right rumble; battery/charging;
   wired or Bluetooth DInput
@@ -122,6 +138,16 @@ adaptive triggers, touchpad, and microphone are not supported, and these pages
 are hidden. Rumble is basic left/right output only; trigger rumble and raw
 haptics are unavailable. The sensor axis signs are the initial values and may
 need correction after extended hardware testing.
+
+Nintendo Switch Pro limits in this release: Linux only, through `hid-nintendo`
+evdev nodes in Switch Pro mode. ZL/ZR are digital rather than analog, the
+kernel battery is coarse, and rumble, LEDs, firmware updates, SL/SR, and the
+on-controller back buttons are not supported; these pages are hidden. The
+receiver may remain in `1A34:F517` update mode while idle and reappear as
+`057E:2009` with new event numbers when the controller wakes; Gyro4U re-resolves
+the nodes and keeps the profile by MAC. SPI-based stick and IMU calibration is
+unavailable on this receiver, so gyro center bias uses Gyro4U's normal
+calibration.
 
 ### Remapping
 - Remap buttons to gamepad buttons, keyboard keys, mouse buttons, or scroll wheel directions
@@ -270,8 +296,9 @@ sudo dnf install gyro4u
 Gyro4U builds and runs on Windows 10/11 x86_64 without drivers. Controller
 configuration, live input, HID settings, gyro/stick/touchpad-to-mouse, and
 keyboard/mouse remapping work. Virtual gamepad output, physical-device hiding
-(HidHide), USB raw haptics, touchpad gestures, and the Noctalia theme are not
-available yet, so expect native controller input alongside remapped output.
+(HidHide), USB raw haptics, touchpad gestures, the Noctalia theme, and the
+native Nintendo Switch Pro backend (Linux evdev only) are not available yet, so
+expect native controller input alongside remapped output.
 
 Download the `gyro4u-windows-x86_64` artifact from the **Build** workflow, or
 build with Rust stable MSVC:
@@ -318,7 +345,8 @@ nix run .#
 ### Device permissions
 
 To talk to the controller without running as root, install a `udev` rule that
-grants your user access to the controller `hidraw` devices and to `uinput`.
+grants your user access to the controller `hidraw` devices, the Nintendo Switch
+Pro evdev nodes, and to `uinput`.
 The RPM package installs these files for you; when building from source or
 using Nix, install them manually (on NixOS use the configuration below).
 
@@ -335,6 +363,7 @@ SUBSYSTEM=="hidraw", ATTRS{idVendor}=="2dc8", ATTRS{idProduct}=="6009", TAG+="ua
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="37d7", ATTRS{idProduct}=="2501", MODE="0664", GROUP="input", TAG+="uaccess"
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="37d7", ATTRS{idProduct}=="2401", MODE="0664", GROUP="input", TAG+="uaccess"
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3537", ATTRS{idProduct}=="103e", MODE="0664", GROUP="input", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="057e", ATTRS{idProduct}=="2009", TAG+="uaccess"
 KERNEL=="uinput", SUBSYSTEM=="misc", MODE="0660", GROUP="input", TAG+="uaccess", OPTIONS+="static_node=uinput"
 ```
 
@@ -363,7 +392,7 @@ socket (Linux) or named pipe (Windows):
 |---------|-------------|
 | `gyro4u` | Launch the GUI |
 | `gyro4u --daemon` | Run as the background daemon |
-| `gyro4u --list-devices` | List detected DualSense, Steam Controller, 8BitDo Pro 3, Flydigi Apex 5 / Vader 5 Pro, and GameSir Tarantula Pro devices, their transport and path, and candidates that were skipped |
+| `gyro4u --list-devices` | List detected DualSense, Steam Controller, Nintendo Switch Pro, 8BitDo Pro 3, Flydigi Apex 5 / Vader 5 Pro, and GameSir Tarantula Pro devices, their transport and path, and candidates that were skipped |
 | `gyro4u --status` | Show the connected controller (serial, product id, USB/BT) and battery |
 | `gyro4u --list-profiles` | List saved profile names |
 | `gyro4u --switch-profile <name>` | Switch the active profile |
@@ -435,17 +464,17 @@ with an incompatible protocol and print the reason.
 
 The controller switcher sits in the top bar next to the connection and battery
 indicators. It shows one row per controller family: DualSense, Steam Controller,
-8BitDo, Flydigi, and GameSir. All Steam puck/receiver slots collapse into a
-single Steam row. The daemon probes idle receiver slots read-only about once per
+Nintendo, 8BitDo, Flydigi, and GameSir. All Steam puck/receiver slots collapse
+into a single Steam row. The daemon probes idle receiver slots read-only about once per
 second, so waking a Steam Controller makes that row live within about a second.
 A puck with no live controller is labeled **Steam receiver** instead of looking
 like a connected controller. Empty probes, busy handles, and permission errors
 are treated as unknown, so they never mark a receiver dead.
 
-- Choosing **Automatic** uses DualSense first, then Steam, then 8BitDo, then
-  Flydigi, then GameSir when several families are available. It stays
-  DualSense-first: another controller waking while a DualSense is active updates
-  its row but does not switch automatically.
+- Choosing **Automatic** uses DualSense first, then Steam, then Nintendo, then
+  8BitDo, then Flydigi, then GameSir when several families are available. It
+  stays DualSense-first: another controller waking while a DualSense is active
+  updates its row but does not switch automatically.
 - Clicking another family row selects it explicitly and retries. While a Steam
   Controller is off, the switcher shows `Steam Controller not detected — turn it
   on; retrying`, and the current controller stays active until the Steam
@@ -460,8 +489,8 @@ are treated as unknown, so they never mark a receiver dead.
   changing it reconnects through the daemon without restarting it.
 - Each profile group remembers its own last active profile across switches;
   switching back restores that group's profile. DualSense and DualSense Edge
-  share a group; Apex 5, Vader 5 Pro, and the GameSir Tarantula Pro each have
-  their own.
+  share a group; Apex 5, Vader 5 Pro, Nintendo Switch Pro, and the GameSir
+  Tarantula Pro each have their own.
 
 Idle receiver liveness needs the daemon. In direct mode (app detached from the
 daemon) a live direct Steam Controller is still detected and selected correctly,
@@ -490,6 +519,7 @@ services.udev.extraRules = ''
   SUBSYSTEM=="hidraw", ATTRS{idVendor}=="37d7", ATTRS{idProduct}=="2501", MODE="0664", GROUP="input", TAG+="uaccess"
   SUBSYSTEM=="hidraw", ATTRS{idVendor}=="37d7", ATTRS{idProduct}=="2401", MODE="0664", GROUP="input", TAG+="uaccess"
   SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3537", ATTRS{idProduct}=="103e", MODE="0664", GROUP="input", TAG+="uaccess"
+  SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="057e", ATTRS{idProduct}=="2009", TAG+="uaccess"
   KERNEL=="uinput", SUBSYSTEM=="misc", MODE="0660", GROUP="input", TAG+="uaccess", OPTIONS+="static_node=uinput"
 '';
 ```
@@ -511,10 +541,12 @@ The active profile for each profile group is recorded separately in
 `settings.json`. A `Default` profile is created automatically for DualSense and
 DualSense Edge, a `SteamDefault` profile for the Steam Controller, an
 `8BitDoDefault` profile for the 8BitDo Pro 3, an `Apex5Default` profile for the
-Flydigi Apex 5, a `Vader5Default` profile for the Flydigi Vader 5 Pro, and a
+Flydigi Apex 5, a `Vader5Default` profile for the Flydigi Vader 5 Pro, a
+`SwitchProDefault` profile for the Nintendo Switch Pro, and a
 `TarantulaProDefault` profile for the GameSir Tarantula Pro.
-Profiles carry their device group, so Steam-only, 8BitDo-only, DualSense-only,
-Flydigi-only, and GameSir-only bindings do not leak into other groups' profiles.
+Profiles carry their device group, so Steam-only, Nintendo-only, 8BitDo-only,
+DualSense-only, Flydigi-only, and GameSir-only bindings do not leak into other
+groups' profiles.
 
 Upgrading from a build where Apex 5 and Vader 5 Pro shared `Apex5Default`
 normalizes that file to an Apex 5 profile and copies it once to
@@ -536,8 +568,9 @@ Profiles can also be renamed inline from the **Profiles** section. Renaming
 preserves every mapping and setting, and renaming the active profile keeps it
 active. The profile's canonical default (`Default` for DualSense and Edge,
 `SteamDefault` for the Steam Controller, `8BitDoDefault` for the 8BitDo Pro 3,
-`Apex5Default` for the Apex 5, `Vader5Default` for the Vader 5 Pro, and
-`TarantulaProDefault` for the GameSir Tarantula Pro) cannot
+`SwitchProDefault` for the Nintendo Switch Pro, `Apex5Default` for the Apex 5,
+`Vader5Default` for the Vader 5 Pro, and `TarantulaProDefault` for the GameSir
+Tarantula Pro) cannot
 be renamed or deleted. Deletion is device-aware: it protects the default of the
 profile's own device, so a converted profile that happens to be named `Default`
 while owned by another group can be deleted.

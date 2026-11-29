@@ -21,6 +21,11 @@ mod input_poller;
 mod inputs;
 mod ipc;
 mod keycodes;
+#[cfg(target_os = "linux")]
+mod nintendo;
+#[cfg(not(target_os = "linux"))]
+#[path = "nintendo_stub.rs"]
+mod nintendo;
 mod platform;
 mod profiles;
 mod remap;
