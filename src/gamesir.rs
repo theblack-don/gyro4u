@@ -453,6 +453,7 @@ pub struct GameSirTarantulaPro {
     product_id: u16,
     serial: String,
     identity: String,
+    hid_path: String,
     restore_on_drop: bool,
     last_battery: Option<BatteryInfo>,
     last_battery_refresh: Option<Instant>,
@@ -524,13 +525,14 @@ impl GameSirTarantulaPro {
             let identity = if serial != "Unknown" {
                 serial.clone()
             } else {
-                path
+                path.clone()
             };
             let mut driver = Self {
                 device,
                 product_id,
                 serial,
                 identity,
+                hid_path: path,
                 restore_on_drop: true,
                 last_battery: None,
                 last_battery_refresh: None,
@@ -575,6 +577,10 @@ impl GameSirTarantulaPro {
 
     pub fn identity(&self) -> &str {
         &self.identity
+    }
+
+    pub fn hid_path(&self) -> &str {
+        &self.hid_path
     }
 
     pub fn kind(&self) -> ControllerKind {

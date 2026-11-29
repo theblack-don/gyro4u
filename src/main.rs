@@ -57,6 +57,105 @@ mod virtual_keyboard;
 #[cfg(target_os = "linux")]
 mod virtual_mouse;
 
+#[cfg(target_os = "windows")]
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+
+#[cfg(target_os = "windows")]
+fn print_hidhide_status(status: &platform::hidhide::HidHideStatus, source: &str) {
+    println!("source             {source}");
+    println!("installed          {}", yes_no(status.installed));
+    println!("enabled            {}", yes_no(status.enabled));
+    println!("active             {}", yes_no(status.active));
+    println!("pending restore    {}", yes_no(status.pending_restore));
+    println!("cloak owned by us  {}", yes_no(status.cloak_owned));
+    if status.inverse_mode {
+        println!("inverse list       enabled (Gyro4U needs it off)");
+    }
+    if !status.hidden_paths.is_empty() {
+        println!("hidden paths:");
+        for path in &status.hidden_paths {
+            println!("  {path}");
+        }
+    }
+    if let Some(error) = &status.last_error {
+        println!("last error         {error}");
+    }
+}
+
+fn run_hidhide_status() {
+    #[cfg(not(target_os = "windows"))]
+    {
+        println!("HidHide is only available on Windows.");
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let addr = ipc::daemon_endpoint();
+        if let Some(mut client) = IpcClient::try_connect(&addr) {
+            match client.get_hidhide_status(true) {
+                Ok(status) => {
+                    print_hidhide_status(&status, "daemon");
+                    return;
+                }
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        if let ipc::DaemonCompatibility::Incompatible { detail } = ipc::probe_daemon(&addr) {
+            eprintln!("warning: {detail}; showing local state");
+        }
+        let enabled = settings::SettingsManager::new().load().hidhide_enabled;
+        let status = platform::hidhide::HidHideManager::new().refresh(enabled);
+        print_hidhide_status(&status, "local state");
+    }
+}
+
+fn run_restore_hidhide() {
+    #[cfg(not(target_os = "windows"))]
+    {
+        println!("HidHide is only available on Windows; nothing to restore.");
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let addr = ipc::daemon_endpoint();
+        if let Some(mut client) = IpcClient::try_connect(&addr) {
+            match client.set_hidhide_enabled(false) {
+                Ok(()) => {
+                    println!("Controller hiding disabled and restored via the daemon.");
+                    return;
+                }
+                Err(error) => {
+                    eprintln!("error: daemon restore failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
+
+        let manager = settings::SettingsManager::new();
+        let mut settings = manager.load();
+        settings.hidhide_enabled = false;
+        manager.save(&settings);
+        match platform::hidhide::HidHideManager::new().restore() {
+            Ok(()) => {
+                println!("Controller hiding disabled and restored from local state.");
+            }
+            Err(error) => {
+                eprintln!("error: {error}");
+                eprintln!(
+                    "If state is corrupt or the driver is unavailable, open HidHide Configuration \
+                     Client and unhide the controller manually."
+                );
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
 fn main() -> Result<(), eframe::Error> {
     common::ensure_config_migrated();
 
@@ -80,6 +179,16 @@ fn main() -> Result<(), eframe::Error> {
                 std::process::exit(1);
             }
         }
+        return Ok(());
+    }
+
+    if args.iter().any(|a| a == "--hidhide-status") {
+        run_hidhide_status();
+        return Ok(());
+    }
+
+    if args.iter().any(|a| a == "--restore-hidhide") {
+        run_restore_hidhide();
         return Ok(());
     }
 

@@ -1,3 +1,4 @@
+pub(crate) mod hidhide;
 pub(crate) mod input_grab;
 pub(crate) mod noctalia;
 mod send_input;

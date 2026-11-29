@@ -258,6 +258,7 @@ pub struct EightBitDoPro3 {
     product_id: u16,
     serial: String,
     identity: String,
+    hid_path: String,
     is_bluetooth: bool,
     update_mode: Arc<AtomicBool>,
     last_battery: Option<BatteryInfo>,
@@ -317,13 +318,14 @@ impl EightBitDoPro3 {
             let identity = if serial != "Unknown" {
                 serial.clone()
             } else {
-                path
+                path.clone()
             };
             return Ok(Self {
                 device,
                 product_id,
                 serial,
                 identity,
+                hid_path: path,
                 is_bluetooth: crate::controller::is_bluetooth_info(info),
                 update_mode: Arc::new(AtomicBool::new(false)),
                 last_battery: None,
@@ -350,6 +352,10 @@ impl EightBitDoPro3 {
 
     pub fn identity(&self) -> &str {
         &self.identity
+    }
+
+    pub fn hid_path(&self) -> &str {
+        &self.hid_path
     }
 
     pub fn is_bluetooth(&self) -> bool {

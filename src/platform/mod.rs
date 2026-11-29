@@ -16,6 +16,7 @@ mod windows;
 
 #[cfg(target_os = "windows")]
 pub(crate) use windows::{
+    hidhide,
     input_grab::InputGrab,
     noctalia,
     touchpad_filter::{TouchpadFilter, TouchpadModeHandle, TouchpadOwnedHandle},
@@ -24,6 +25,9 @@ pub(crate) use windows::{
     virtual_keyboard::VirtualKeyboard,
     virtual_mouse::VirtualMouse,
 };
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) mod hidhide;
 
 #[cfg(any(target_os = "windows", test))]
 #[allow(dead_code)]

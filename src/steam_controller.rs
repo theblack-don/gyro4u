@@ -633,6 +633,7 @@ pub struct SteamController {
     product_id: u16,
     serial: String,
     identity: String,
+    hid_path: String,
     transport: SteamTransport,
     update_mode: Arc<AtomicBool>,
     motion_enabled: bool,
@@ -696,7 +697,7 @@ impl SteamController {
             let identity = if serial != "Unknown" {
                 serial.clone()
             } else {
-                path
+                path.clone()
             };
             let transport = transport_for(product_id, info.interface_number());
             let device = match info
@@ -768,6 +769,7 @@ impl SteamController {
                 product_id,
                 serial,
                 identity,
+                hid_path: path,
                 transport,
                 update_mode: Arc::new(AtomicBool::new(false)),
                 motion_enabled: false,
@@ -807,6 +809,10 @@ impl SteamController {
 
     pub fn identity(&self) -> &str {
         &self.identity
+    }
+
+    pub fn hid_path(&self) -> &str {
+        &self.hid_path
     }
 
     pub fn transport(&self) -> SteamTransport {

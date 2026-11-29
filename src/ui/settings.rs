@@ -3,6 +3,9 @@ use egui::{
     StrokeKind, Ui, UiBuilder, Vec2, include_image, vec2,
 };
 
+#[cfg(target_os = "windows")]
+use std::time::Duration;
+
 use crate::app::DS4UApp;
 use crate::ui::widgets::{ROW_PAD_X, ds_label, ds_pill_button, ds_row, ds_section, ds_toggle};
 
@@ -104,6 +107,12 @@ fn render_supported_controllers(ui: &mut Ui, c: &crate::theme::ThemeColors) {
 impl DS4UApp {
     pub(crate) fn render_settings_section(&mut self, ui: &mut Ui) {
         let c = self.theme.colors.clone();
+
+        #[cfg(target_os = "windows")]
+        if self.hidhide_last_status_poll.elapsed() >= Duration::from_secs(2) {
+            self.refresh_hidhide_status(false);
+        }
+
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -249,8 +258,122 @@ impl DS4UApp {
                         }
                     }
                 });
+
+                #[cfg(target_os = "windows")]
+                render_controller_hiding(self, ui, &c);
             });
     }
+}
+
+#[cfg(target_os = "windows")]
+fn render_controller_hiding(app: &mut DS4UApp, ui: &mut Ui, c: &crate::theme::ThemeColors) {
+    ds_section(ui, c, "Controller hiding");
+
+    let status = app.hidhide_status.clone().unwrap_or_default();
+    let online = app.hidhide_daemon_online;
+    let mut enabled = status.enabled;
+
+    ds_row(ui, |ui| {
+        ds_label(ui, "Hide active controller");
+        if ds_toggle(ui, c, &mut enabled).changed() {
+            if online {
+                app.set_hidhide_enabled(enabled);
+            } else {
+                app.error_message =
+                    "Start the daemon before changing Controller hiding".to_string();
+            }
+        }
+    });
+
+    ds_row(ui, |ui| {
+        ds_label(ui, "Status");
+        let (text, color) = if !status.installed {
+            ("HidHide not installed", c.warning())
+        } else if !online {
+            if status.pending_restore {
+                ("Restore pending - daemon offline", c.warning())
+            } else if status.enabled {
+                ("Enabled - daemon not running", c.warning())
+            } else {
+                ("Off - daemon not running", c.warning())
+            }
+        } else if !status.enabled {
+            if status.pending_restore {
+                ("Off - restore pending", c.warning())
+            } else {
+                ("Off", c.text())
+            }
+        } else if status.last_error.is_some() {
+            ("Hiding error - see below", c.error())
+        } else if status.active {
+            ("Hiding the active controller", c.success())
+        } else if status.pending_restore {
+            ("Hiding needs attention", c.warning())
+        } else {
+            ("Enabled - waiting for a controller", c.warning())
+        };
+        ui.label(RichText::new(text).size(18.0).strong().color(color));
+        ui.add_space(16.0);
+        if ds_pill_button(ui, c, "Refresh", false).clicked() {
+            app.refresh_hidhide_status(true);
+        }
+        ui.add_space(6.0);
+        if ds_pill_button(ui, c, "Restore now", false).clicked() {
+            if online {
+                app.set_hidhide_enabled(false);
+            } else {
+                app.error_message =
+                    "The daemon is not running; use `gyro4u --restore-hidhide` instead".to_string();
+            }
+        }
+    });
+
+    if let Some(error) = &status.last_error {
+        Frame::NONE
+            .inner_margin(Margin::symmetric(ROW_PAD_X as i8, 4))
+            .show(ui, |ui| {
+                ui.add(Label::new(RichText::new(error).size(14.0).color(c.error())).wrap());
+            });
+    }
+
+    if status.inverse_mode {
+        Frame::NONE
+            .inner_margin(Margin::symmetric(ROW_PAD_X as i8, 4))
+            .show(ui, |ui| {
+                ui.add(
+                    Label::new(
+                        RichText::new(
+                            "HidHide's inverse application list is enabled. Turn it off in HidHide \
+                             Configuration Client; Gyro4U does not change it.",
+                        )
+                        .size(14.0)
+                        .color(c.warning()),
+                    )
+                    .wrap(),
+                );
+            });
+    }
+
+    Frame::NONE
+        .inner_margin(Margin::symmetric(ROW_PAD_X as i8, 6))
+        .show(ui, |ui| {
+            let hint = if status.pending_restore && !online {
+                "A hide restore is pending while the daemon is not running. Run \
+                 `gyro4u --restore-hidhide`."
+            } else if !online {
+                "Start the daemon to manage Controller hiding. If a game is elevated, run Gyro4U \
+                 as administrator too."
+            } else if !status.installed {
+                "Install HidHide once with `winget install --id=Nefarius.HidHide -e`, then reboot. \
+                 Gyro4U detects and drives it but does not bundle or install the driver."
+            } else {
+                "HidHide is external and must already be installed. Restart Steam and the game \
+                 after changing this setting. Bindings whose target is a gamepad button produce \
+                 no output while the controller is hidden. If the game is elevated, run Gyro4U as \
+                 administrator. Disable any manual HidHide entry for this controller first."
+            };
+            ui.add(Label::new(RichText::new(hint).size(14.0)).wrap());
+        });
 }
 
 #[cfg(test)]

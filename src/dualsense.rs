@@ -117,6 +117,7 @@ pub struct DualSense {
     product_id: u16,
     vendor_id: u16,
     serial: String,
+    hid_path: String,
     update_mode: Arc<AtomicBool>,
 }
 
@@ -156,6 +157,7 @@ Please connect your controller via USB or Bluetooth."
 
         let product_id = device_info.product_id();
         let serial = device_info.serial_number().unwrap_or("Unknown").to_string();
+        let hid_path = device_info.path().to_string_lossy().to_string();
         let device = device_info.open_device(api)?;
         let is_bt = crate::controller::is_bluetooth_info(device_info);
         let vendor_id = device_info.vendor_id();
@@ -169,6 +171,7 @@ Please connect your controller via USB or Bluetooth."
             product_id,
             vendor_id,
             serial,
+            hid_path,
             update_mode: Arc::new(AtomicBool::new(false)),
         })
     }
@@ -237,6 +240,10 @@ Please connect your controller via USB or Bluetooth."
 
     pub fn vendor_id(&self) -> u16 {
         self.vendor_id
+    }
+
+    pub fn hid_path(&self) -> &str {
+        &self.hid_path
     }
 
     fn parse_input_report(&mut self, buf: &[u8], size: usize) -> Result<ControllerState> {

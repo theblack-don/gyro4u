@@ -60,6 +60,8 @@ pub struct Settings {
     pub auto_start_daemon: bool,
     #[serde(default)]
     pub controller_preference: ControllerPreference,
+    #[serde(default)]
+    pub hidhide_enabled: bool,
 }
 
 fn default_true() -> bool {
@@ -80,6 +82,7 @@ impl Default for Settings {
             gamesir_profile: TARANTULA_DEFAULT_PROFILE.into(),
             auto_start_daemon: true,
             controller_preference: ControllerPreference::Auto,
+            hidhide_enabled: false,
         }
     }
 }
@@ -244,6 +247,22 @@ mod tests {
         let parsed: Settings =
             serde_json::from_str(r#"{"theme_id":"default","profile":""}"#).expect("parse");
         assert_eq!(parsed.controller_preference, ControllerPreference::Auto);
+    }
+
+    #[test]
+    fn old_settings_default_hidhide_to_disabled() {
+        let parsed: Settings =
+            serde_json::from_str(r#"{"theme_id":"default","profile":""}"#).expect("parse");
+        assert!(!parsed.hidhide_enabled);
+    }
+
+    #[test]
+    fn hidhide_setting_round_trips() {
+        let mut settings = Settings::default();
+        settings.hidhide_enabled = true;
+        let json = serde_json::to_string(&settings).expect("serialize");
+        let back: Settings = serde_json::from_str(&json).expect("parse");
+        assert!(back.hidhide_enabled);
     }
 
     #[test]
@@ -597,6 +616,7 @@ mod tests {
         assert_eq!(back.nintendo_profile, "SwitchMain");
         assert_eq!(back.profile, "Tarantula");
         assert_eq!(back.controller_preference, ControllerPreference::Auto);
+        assert!(!back.hidhide_enabled);
     }
 
     #[test]

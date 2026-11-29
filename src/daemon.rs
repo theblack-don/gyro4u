@@ -15,6 +15,16 @@ use interprocess::TryClone as _;
 #[cfg(target_os = "windows")]
 use interprocess::local_socket::traits::ListenerExt as _;
 
+#[cfg(target_os = "windows")]
+use windows_sys::Win32::{
+    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    System::LibraryLoader::GetModuleHandleW,
+    UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, RegisterClassW,
+        TranslateMessage, WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED,
+    },
+};
+
 use crate::{
     common::{BatteryInfo, HapticPattern, LightbarEffect, TouchpadMode},
     controller::{self, PhysicalController, PolledInput},
@@ -29,6 +39,7 @@ use crate::{
     platform::{
         InputGrab, TouchpadFilter, TouchpadModeHandle, TouchpadOwnedHandle, VirtualGamepad,
         VirtualKeyboard, VirtualMouse,
+        hidhide::{HidHideManager, HidHideStatus},
     },
     profiles::ProfileManager,
     remap::{AuxOutput, Binding, ProfileAction, RemapEngine},
@@ -47,6 +58,7 @@ const MOTION_FORCE_COOLDOWN: Duration = Duration::from_secs(1);
 const MOTION_RETRY_INTERVAL: Duration = Duration::from_millis(500);
 
 static LAST_MOTION_ERROR_LOG: AtomicU64 = AtomicU64::new(0);
+static LAST_HIDHIDE_ERROR_LOG: AtomicU64 = AtomicU64::new(0);
 
 pub struct DaemonManager {
     client: Option<Arc<Mutex<IpcClient>>>,
@@ -151,6 +163,7 @@ struct DaemonState {
     steam_liveness: Mutex<controller::SteamLiveness>,
     touchpad_mode: TouchpadModeHandle,
     touchpad_owned: TouchpadOwnedHandle,
+    hidhide: Mutex<HidHideManager>,
 }
 
 impl DaemonState {
@@ -182,6 +195,7 @@ impl DaemonState {
             steam_liveness: Mutex::new(controller::SteamLiveness::default()),
             touchpad_mode: TouchpadModeHandle::new(TouchpadMode::Mouse),
             touchpad_owned: TouchpadOwnedHandle::new(),
+            hidhide: Mutex::new(HidHideManager::new()),
         })
     }
 }
@@ -238,6 +252,31 @@ fn motion_is_wanted(state: &DaemonState) -> bool {
 fn log_motion_error(context: &str, error: impl std::fmt::Display) {
     if crate::util::rate_limited_gate(&LAST_MOTION_ERROR_LOG, Duration::from_secs(5)) {
         eprintln!("{} {context}: {error}", TAG);
+    }
+}
+
+fn log_hidhide_error(context: &str, error: impl std::fmt::Display) {
+    if crate::util::rate_limited_gate(&LAST_HIDHIDE_ERROR_LOG, Duration::from_secs(10)) {
+        eprintln!("{} {context}: {error}", TAG);
+    }
+}
+
+fn active_controller_info(state: &DaemonState) -> Option<controller::ControllerInfo> {
+    let device = mlock(&state.device);
+    device.as_ref().map(|controller| controller.info().clone())
+}
+
+fn reconcile_hidhide(state: &DaemonState, enabled: bool) {
+    let info = active_controller_info(state);
+    let result = mlock(&state.hidhide).reconcile(enabled, info.as_ref());
+    if let Err(error) = result {
+        log_hidhide_error("HidHide reconcile failed", error);
+    }
+}
+
+fn restore_hidhide(state: &DaemonState) {
+    if let Err(error) = mlock(&state.hidhide).restore() {
+        log_hidhide_error("HidHide restore failed", error);
     }
 }
 
@@ -460,6 +499,16 @@ pub fn run_daemon() {
         println!("{} profile '{}' loaded", TAG, loaded);
     }
 
+    {
+        let mut manager = mlock(&state.hidhide);
+        if let Err(error) = manager.reconcile_startup() {
+            eprintln!(
+                "{} stale HidHide state restore failed: {}; hiding stays off until it succeeds",
+                TAG, error
+            );
+        }
+    }
+
     let _touchpad_filter = TouchpadFilter::start_with_handle(
         state.touchpad_mode.clone(),
         state.touchpad_owned.clone(),
@@ -500,6 +549,9 @@ pub fn run_daemon() {
         thread::spawn(move || gamepad_loop(s));
     }
 
+    #[cfg(target_os = "windows")]
+    start_session_end_thread(Arc::clone(&state));
+
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
@@ -508,6 +560,90 @@ pub fn run_daemon() {
             }
             Err(e) => eprintln!("{} accept error: {}", TAG, e),
         }
+    }
+}
+
+#[cfg(target_os = "windows")]
+static SESSION_END_STATE: std::sync::OnceLock<Arc<DaemonState>> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "windows")]
+fn start_session_end_thread(state: Arc<DaemonState>) {
+    let _ = SESSION_END_STATE.set(state);
+    thread::spawn(|| {
+        let class_name = windows_sys::w!("Gyro4UHidHideSessionEnd");
+        let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
+        let mut window_class: WNDCLASSW = unsafe { std::mem::zeroed() };
+        window_class.lpfnWndProc = Some(session_end_wnd_proc);
+        window_class.hInstance = hinstance;
+        window_class.lpszClassName = class_name;
+        if unsafe { RegisterClassW(&window_class) } == 0 {
+            eprintln!("{} cannot register HidHide session-end window", TAG);
+            return;
+        }
+        let hwnd = unsafe {
+            CreateWindowExW(
+                0,
+                class_name,
+                class_name,
+                WS_OVERLAPPED,
+                0,
+                0,
+                0,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                hinstance,
+                std::ptr::null(),
+            )
+        };
+        if hwnd.is_null() {
+            eprintln!("{} cannot create HidHide session-end window", TAG);
+            return;
+        }
+
+        let mut message: MSG = unsafe { std::mem::zeroed() };
+        loop {
+            let result = unsafe { GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) };
+            if result <= 0 {
+                break;
+            }
+            unsafe {
+                TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    });
+}
+
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn session_end_wnd_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_QUERYENDSESSION => {
+            restore_hidhide_for_session_end();
+            1
+        }
+        WM_ENDSESSION => {
+            if wparam != 0 {
+                restore_hidhide_for_session_end();
+            }
+            0
+        }
+        _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn restore_hidhide_for_session_end() {
+    let Some(state) = SESSION_END_STATE.get() else {
+        return;
+    };
+    if let Err(error) = mlock(&state.hidhide).restore() {
+        eprintln!("{} HidHide session-end restore failed: {}", TAG, error);
     }
 }
 
@@ -1160,6 +1296,8 @@ fn device_connection_loop(state: Arc<DaemonState>) {
 
             drop(dev);
 
+            reconcile_hidhide(&state, settings.hidhide_enabled);
+
             if connected_now {
                 *mlock(&state.grab) = None;
                 sleep(Duration::from_millis(200));
@@ -1416,7 +1554,57 @@ fn handle_client(stream: DaemonStream, state: Arc<DaemonState>) {
                 // Drop the HID handle first so a Steam Controller restores
                 // lizard mode before the process exits.
                 *mlock(&state.device) = None;
+                restore_hidhide(&state);
                 std::process::exit(0);
+            }
+
+            DaemonCommand::GetHidHideStatus { refresh } => {
+                let enabled = SettingsManager::new().load().hidhide_enabled;
+                let status: HidHideStatus = {
+                    let mut manager = mlock(&state.hidhide);
+                    if refresh {
+                        manager.refresh(enabled)
+                    } else {
+                        manager.status(enabled)
+                    }
+                };
+                send(&mut writer, DaemonResponse::HidHideStatus(status));
+            }
+
+            DaemonCommand::SetHidHideEnabled { enabled } => {
+                if enabled && state.update_in_progress.load(Ordering::Relaxed) {
+                    send(
+                        &mut writer,
+                        DaemonResponse::Error {
+                            message: "Firmware update in progress".to_string(),
+                        },
+                    );
+                    continue;
+                }
+                let manager = SettingsManager::new();
+                let mut settings = manager.load();
+                settings.hidhide_enabled = enabled;
+                manager.save(&settings);
+                let info = if enabled {
+                    active_controller_info(&state)
+                } else {
+                    None
+                };
+                let result = mlock(&state.hidhide).set_enabled_now(enabled, info.as_ref());
+                match result {
+                    Ok(()) => {
+                        println!(
+                            "{} controller hiding {}",
+                            TAG,
+                            if enabled { "enabled" } else { "disabled" }
+                        );
+                        if enabled {
+                            signal_hotplug(&state);
+                        }
+                        send(&mut writer, DaemonResponse::Ok);
+                    }
+                    Err(error) => send(&mut writer, DaemonResponse::Error { message: error }),
+                }
             }
 
             DaemonCommand::SetUpdateMode { active } => {
@@ -1425,6 +1613,7 @@ fn handle_client(stream: DaemonStream, state: Arc<DaemonState>) {
                     *mlock(&state.device) = None;
                     *mlock(&state.grab) = None;
                     bump_device_generation(&state);
+                    restore_hidhide(&state);
                     println!("{} device released for firmware update", TAG);
                 } else {
                     state.update_in_progress.store(false, Ordering::SeqCst);

@@ -143,6 +143,13 @@ pub(crate) struct DS4UApp {
     usb_haptic_stream: UsbHapticStream,
     daemon_raw_active: bool,
     touchpad_filter: Option<TouchpadFilter>,
+
+    #[cfg(target_os = "windows")]
+    pub(crate) hidhide_status: Option<crate::platform::hidhide::HidHideStatus>,
+    #[cfg(target_os = "windows")]
+    pub(crate) hidhide_daemon_online: bool,
+    #[cfg(target_os = "windows")]
+    pub(crate) hidhide_last_status_poll: Instant,
 }
 
 impl DS4UApp {
@@ -286,6 +293,13 @@ impl DS4UApp {
             usb_haptic_stream: UsbHapticStream::new(),
             daemon_raw_active: false,
             touchpad_filter: None,
+
+            #[cfg(target_os = "windows")]
+            hidhide_status: None,
+            #[cfg(target_os = "windows")]
+            hidhide_daemon_online: false,
+            #[cfg(target_os = "windows")]
+            hidhide_last_status_poll: Instant::now() - Duration::from_secs(10),
         };
 
         if app.settings.auto_start_daemon && !app.daemon_alive() {
@@ -2277,6 +2291,71 @@ impl DS4UApp {
         } else {
             self.status_message = format!("Controller preference: {}", preference.label());
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn refresh_hidhide_status(&mut self, refresh: bool) {
+        self.hidhide_last_status_poll = Instant::now();
+        let enabled = self.settings.hidhide_enabled;
+        let addr = crate::ipc::daemon_endpoint();
+        if let Some(mut client) = IpcClient::try_connect(&addr) {
+            match client.get_hidhide_status(refresh) {
+                Ok(status) => {
+                    self.hidhide_daemon_online = true;
+                    self.hidhide_status = Some(status);
+                }
+                Err(_) => {
+                    self.hidhide_daemon_online = false;
+                    self.hidhide_status =
+                        Some(crate::platform::hidhide::HidHideManager::new().status(enabled));
+                }
+            }
+        } else {
+            self.hidhide_daemon_online = false;
+            self.hidhide_status =
+                Some(crate::platform::hidhide::HidHideManager::new().status(enabled));
+        }
+        if let Some(status) = &self.hidhide_status
+            && status.enabled != self.settings.hidhide_enabled
+        {
+            self.settings.hidhide_enabled = status.enabled;
+            self.settings_manager.save(&self.settings);
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    pub(crate) fn set_hidhide_enabled(&mut self, enabled: bool) {
+        let addr = crate::ipc::daemon_endpoint();
+        let Some(mut client) = IpcClient::try_connect(&addr) else {
+            self.hidhide_daemon_online = false;
+            self.settings.hidhide_enabled = enabled;
+            self.settings_manager.save(&self.settings);
+            self.status_message = if enabled {
+                "Controller hiding will start with the daemon".to_string()
+            } else {
+                "Controller hiding disabled; run gyro4u --restore-hidhide to unhide now".to_string()
+            };
+            self.error_message.clear();
+            self.refresh_hidhide_status(false);
+            return;
+        };
+        match client.set_hidhide_enabled(enabled) {
+            Ok(()) => {
+                self.hidhide_daemon_online = true;
+                self.settings.hidhide_enabled = enabled;
+                self.settings_manager.save(&self.settings);
+                self.status_message = if enabled {
+                    "Controller hiding enabled".to_string()
+                } else {
+                    "Controller hiding disabled".to_string()
+                };
+                self.error_message.clear();
+            }
+            Err(error) => {
+                self.error_message = format!("Controller hiding failed: {error}");
+            }
+        }
+        self.refresh_hidhide_status(true);
     }
 }
 

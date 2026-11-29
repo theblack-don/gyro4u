@@ -293,12 +293,26 @@ sudo dnf install gyro4u
 
 ### Windows (early preview)
 
-Gyro4U builds and runs on Windows 10/11 x86_64 without drivers. Controller
-configuration, live input, HID settings, gyro/stick/touchpad-to-mouse, and
-keyboard/mouse remapping work. Virtual gamepad output, physical-device hiding
-(HidHide), USB raw haptics, touchpad gestures, the Noctalia theme, and the
-native Nintendo Switch Pro backend (Linux evdev only) are not available yet, so
-expect native controller input alongside remapped output.
+Gyro4U builds and runs on Windows 10/11 x86_64 without bundled drivers.
+Controller configuration, live input, HID settings, gyro/stick/touchpad-to-mouse,
+keyboard/mouse remapping, and optional HidHide-based controller hiding work.
+Virtual gamepad output, USB raw haptics, touchpad gestures, the Noctalia theme,
+and the native Nintendo Switch Pro backend (Linux evdev only) are not available
+yet.
+
+Controller hiding is opt-in and uses an existing HidHide installation. Install
+it once from an administrator PowerShell and reboot:
+
+```powershell
+winget install --id=Nefarius.HidHide -e
+```
+
+Then enable **Settings → Controller hiding**. The daemon whitelists `gyro4u.exe`,
+hides the active controller from Steam and games, and leaves Gyro4U as the only
+reader. HidHide is external software; Gyro4U does not bundle or install it.
+Restart Steam and the game after changing the setting. If the game runs as
+administrator, run Gyro4U as administrator too. Use `gyro4u.exe
+--restore-hidhide` for crash recovery or before uninstalling.
 
 Download the `gyro4u-windows-x86_64` artifact from the **Build** workflow, or
 build with Rust stable MSVC:
@@ -308,8 +322,9 @@ cargo build --release
 .\target\release\gyro4u.exe
 ```
 
-See [docs/WINDOWS.md](docs/WINDOWS.md) for current limitations, `--list-devices`,
-daemon and profile usage, configuration paths, and troubleshooting.
+See [docs/WINDOWS.md](docs/WINDOWS.md) for HidHide setup and recovery, current
+limitations, `--list-devices`, daemon and profile usage, configuration paths,
+and troubleshooting.
 
 ## Building
 

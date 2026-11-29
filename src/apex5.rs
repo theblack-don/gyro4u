@@ -479,6 +479,7 @@ pub struct Apex5 {
     product_id: u16,
     serial: String,
     identity: String,
+    hid_path: String,
     original_routing: Option<RoutingStatus>,
     restore_on_drop: bool,
     last_battery: Option<BatteryInfo>,
@@ -544,7 +545,7 @@ impl Apex5 {
             let identity = if serial != "Unknown" {
                 serial.clone()
             } else {
-                path
+                path.clone()
             };
             let mut driver = Self {
                 device,
@@ -552,6 +553,7 @@ impl Apex5 {
                 product_id,
                 serial,
                 identity,
+                hid_path: path,
                 original_routing: None,
                 restore_on_drop: true,
                 last_battery: None,
@@ -600,6 +602,10 @@ impl Apex5 {
 
     pub fn identity(&self) -> &str {
         &self.identity
+    }
+
+    pub fn hid_path(&self) -> &str {
+        &self.hid_path
     }
 
     pub fn kind(&self) -> ControllerKind {

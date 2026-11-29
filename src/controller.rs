@@ -25,6 +25,7 @@ pub struct ControllerInfo {
     pub kind: ControllerKind,
     pub is_bluetooth: bool,
     pub transport: String,
+    pub hid_path: Option<String>,
 }
 
 pub struct PolledInput {
@@ -979,6 +980,7 @@ impl PhysicalController {
             } else {
                 "USB".to_string()
             },
+            hid_path: Some(device.hid_path().to_string()),
         };
         Self {
             inner: ControllerInner::DualSense(device),
@@ -995,6 +997,7 @@ impl PhysicalController {
             kind: ControllerKind::SteamController,
             is_bluetooth: device.is_bluetooth(),
             transport: device.transport().label(),
+            hid_path: Some(device.hid_path().to_string()),
         };
         Self {
             inner: ControllerInner::Steam(device),
@@ -1015,6 +1018,7 @@ impl PhysicalController {
             } else {
                 "USB".to_string()
             },
+            hid_path: None,
         };
         Self {
             inner: ControllerInner::Nintendo(device),
@@ -1035,6 +1039,7 @@ impl PhysicalController {
             } else {
                 "USB".to_string()
             },
+            hid_path: Some(device.hid_path().to_string()),
         };
         Self {
             inner: ControllerInner::EightBitDo(device),
@@ -1051,6 +1056,7 @@ impl PhysicalController {
             kind: device.kind(),
             is_bluetooth: false,
             transport: "USB".to_string(),
+            hid_path: Some(device.hid_path().to_string()),
         };
         Self {
             inner: ControllerInner::Flydigi(device),
@@ -1067,6 +1073,7 @@ impl PhysicalController {
             kind: device.kind(),
             is_bluetooth: false,
             transport: "2.4 GHz".to_string(),
+            hid_path: Some(device.hid_path().to_string()),
         };
         Self {
             inner: ControllerInner::GameSir(device),

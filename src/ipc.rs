@@ -14,6 +14,7 @@ use crate::{
     common::{BatteryInfo, HapticPattern, LightbarEffect, MicLedState},
     controller::SteamLiveness,
     inputs::{ControllerKind, ControllerState},
+    platform::hidhide::HidHideStatus,
     profiles::Profile,
     settings::ControllerPreference,
     transform::InputTransform,
@@ -83,7 +84,7 @@ pub type DaemonStream = transport::Stream;
 pub type DaemonListener = transport::Listener;
 pub type ControllerInfoTuple = (String, u16, bool, ControllerKind, String);
 
-pub const IPC_PROTOCOL_VERSION: u32 = 13;
+pub const IPC_PROTOCOL_VERSION: u32 = 14;
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -323,6 +324,12 @@ pub enum DaemonCommand {
     SetControllerPreference {
         preference: ControllerPreference,
     },
+    GetHidHideStatus {
+        refresh: bool,
+    },
+    SetHidHideEnabled {
+        enabled: bool,
+    },
     Shutdown,
 }
 
@@ -363,6 +370,7 @@ pub enum DaemonResponse {
     ActiveProfile {
         name: String,
     },
+    HidHideStatus(HidHideStatus),
 }
 
 pub struct IpcClient {
@@ -725,6 +733,22 @@ impl IpcClient {
             _ => Ok(()),
         }
     }
+
+    pub fn get_hidhide_status(&mut self, refresh: bool) -> Result<HidHideStatus> {
+        match self.request(DaemonCommand::GetHidHideStatus { refresh })? {
+            DaemonResponse::HidHideStatus(status) => Ok(status),
+            DaemonResponse::Error { message } => bail!("{}", message),
+            _ => bail!("Unexpected response"),
+        }
+    }
+
+    pub fn set_hidhide_enabled(&mut self, enabled: bool) -> Result<()> {
+        match self.request(DaemonCommand::SetHidHideEnabled { enabled })? {
+            DaemonResponse::Ok => Ok(()),
+            DaemonResponse::Error { message } => bail!("{}", message),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -762,10 +786,10 @@ mod tests {
     }
 
     #[test]
-    fn protocol_thirteen_rejects_a_protocol_twelve_daemon() {
-        assert_eq!(IPC_PROTOCOL_VERSION, 13);
+    fn protocol_fourteen_rejects_a_protocol_thirteen_daemon() {
+        assert_eq!(IPC_PROTOCOL_VERSION, 14);
         assert!(incompatible(Ok(DaemonResponse::Pong {
-            protocol: 11,
+            protocol: 13,
             app_version: "0.2.0".to_string(),
         })));
     }
@@ -885,5 +909,34 @@ mod tests {
         let response =
             r#"{"type":"ControllerInfo","data":{"serial":"x","product_id":3302,"is_bt":false}}"#;
         assert!(serde_json::from_str::<DaemonResponse>(response).is_err());
+    }
+
+    #[test]
+    fn hidhide_status_round_trips_over_ipc() {
+        let status = HidHideStatus {
+            installed: true,
+            enabled: true,
+            active: true,
+            hidden_paths: vec!["HID\\VID_054C&PID_0CE6\\6&1bce44cb&0&0000".to_string()],
+            cloak_owned: true,
+            inverse_mode: false,
+            last_error: None,
+            pending_restore: false,
+        };
+        let response = DaemonResponse::HidHideStatus(status.clone());
+        let json = serde_json::to_string(&response).expect("serialize hidhide status");
+        match serde_json::from_str::<DaemonResponse>(&json).expect("deserialize hidhide status") {
+            DaemonResponse::HidHideStatus(decoded) => assert_eq!(decoded, status),
+            _ => panic!("unexpected response"),
+        }
+
+        for command in [
+            DaemonCommand::GetHidHideStatus { refresh: true },
+            DaemonCommand::SetHidHideEnabled { enabled: false },
+        ] {
+            let json = serde_json::to_string(&command).expect("serialize hidhide command");
+            let _: DaemonCommand =
+                serde_json::from_str(&json).expect("deserialize hidhide command");
+        }
     }
 }
