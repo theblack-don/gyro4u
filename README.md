@@ -2,7 +2,7 @@
 
 # Gyro4U
 
-Native Linux GUI tool for configuring DualSense controllers, the 2026 Steam Controller, the Nintendo Switch Pro Controller, the 8BitDo Pro 3, the Flydigi Apex 5 and Vader 5 Pro, and the GameSir Tarantula Pro. Windows builds are available as an early preview — see [Windows](#windows-early-preview).
+Native Linux GUI tool for configuring DualSense controllers, the 2026 Steam Controller, and the Flydigi Apex 5 and Vader 5 Pro. Windows builds are available as an early preview — see [Windows](#windows-early-preview).
 
 > [!note]
 > **DualSense Edge** is supported and tested, including the Edge paddles and Fn buttons.
@@ -10,10 +10,6 @@ Native Linux GUI tool for configuring DualSense controllers, the 2026 Steam Cont
 > **Steam Controller (2026)** is supported over USB (`28DE:1302`), Bluetooth LE
 > (`28DE:1303`), a wireless puck (`28DE:1304`), and the integrated receiver
 > (`28DE:1305`). One controller and one puck slot are active at a time.
->
-> **8BitDo Pro 3** (`2DC8:6009`) is supported wired over USB-C and experimentally
-> over Bluetooth in D mode. The 2.4G receiver (`2DC8:3109`, `2DC8:310B`) is
-> XInput/Switch only and cannot provide DInput, gyro, or the extra buttons.
 >
 > **Flydigi Apex 5** (`37D7:2501`) is supported wired over USB-C in PC mode.
 > Its XInput interface is ignored; Gyro4U opens the vendor HID interface
@@ -29,26 +25,6 @@ Native Linux GUI tool for configuring DualSense controllers, the 2026 Steam Cont
 > device-side profile writing are not supported. Enable the third-party
 > controller mapping setting in Flydigi Space Station if the input stream does
 > not start.
->
-> **GameSir Tarantula Pro** (`3537:103E`) is supported through its 2.4 GHz
-> dongle in XInput/PC mode. The XInput interface is bound by `xpad`; Gyro4U
-> opens vendor HID interface 1 (usage page `FFA0` when present) for buttons,
-> sticks, triggers, gyro, accelerometer, the L4/R4/T1-T3/C1-C4/Share extras,
-> battery, and basic rumble at roughly 73 Hz. The M button is an on-controller
-> function and is not a host input. RGB, firmware updates, adaptive triggers,
-> and device-side profile writing are not supported. The wired `3537:1050`
-> mode is not supported yet; use the 2.4 GHz dongle.
->
-> **Nintendo Switch Pro Controller** (`057E:2009`) is supported natively on
-> Linux through the kernel `hid-nintendo` evdev gamepad and IMU nodes when the
-> controller or receiver is in Switch Pro mode. Gyro4U uses the stable controller
-> MAC for identity and re-resolves event nodes after hotplug. The 2.4 GHz
-> receiver may briefly re-enumerate as `1A34:F517` "Receiver Update" while idle;
-> it reconnects automatically when the controller wakes. ZL/ZR are digital
-> buttons (the Pro Controller has no analog triggers). Battery reporting is
-> coarse (`Critical`/`Low`/`Normal`/`High`/`Full`) because the kernel exposes no
-> percentage. Rumble, LEDs, firmware updates, SL/SR, and the on-controller back
-> buttons are not supported.
 
 > [!warning]
 > gyro4u talks to controllers directly over HID or evdev. Close Steam Input (or
@@ -75,23 +51,12 @@ Gyro4U is based on [DS4U](https://git.yokai.digital/deadYokai/ds4u) by deadYokai
   GameSir when several are present, and family switches retry until the
   requested controller is available
 - DualSense Edge paddles and Fn buttons
-- Nintendo Switch Pro Controller: A/B/X/Y, D-pad, both sticks, L/R, digital
-  ZL/ZR, L3/R3, Minus/Plus/Home/Capture; gyro and accelerometer through the
-  gyro-to-mouse pipeline; coarse battery/charging; hotplug across receiver idle
-  and update-mode re-enumeration
-- 8BitDo Pro 3: A/B/X/Y, D-pad, sticks, L1/R1/L2/R2, L3/R3, Create/Options/Home,
-  and the L4/R4/PL/PR extra buttons; basic left/right rumble; battery/charging;
-  wired or Bluetooth DInput
 - Flydigi Apex 5: A/B/X/Y, D-pad, both sticks, L1/R1/L2/R2 analog, L3/R3,
   View/Menu/Guide, LM/RM, and M1-M4; gyro and accelerometer through the
   gyro-to-mouse pipeline; basic left/right rumble; battery/charging
 - Flydigi Vader 5 Pro: A/B/X/Y, D-pad, both sticks, L1/R1/L2/R2 analog, L3/R3,
   View/Menu/Guide, C/Z/Circle, LM/RM, and M1-M4; gyro and accelerometer through
   the gyro-to-mouse pipeline; basic left/right rumble; battery/charging
-- GameSir Tarantula Pro: A/B/X/Y, D-pad, both sticks, L1/R1/L2/R2 analog, L3/R3,
-  View/Menu/Home/Share, L4/R4, T1-T3, and C1-C4 through the 2.4 GHz dongle;
-  gyro and accelerometer through the gyro-to-mouse pipeline; basic left/right
-  rumble; battery/charging
 - Steam Controller (2026): both trackpads (touch, click, position, pressure),
   capacitive stick touch and grip sense, L4/L5/R4/R5 back buttons, L/R trigger
   clicks, Steam and QAM buttons, battery/charging, and wired/BLE/puck transports
@@ -113,13 +78,6 @@ one-shot clicks and scroll ticks rather than arbitrary waveforms.
 Microsoft/Sony-only pages (adaptive triggers, lightbar, audio, firmware) are
 hidden for Steam. The stacked-rectangle button is View, not Capture.
 
-8BitDo Pro 3 limits in this release: DInput is required, so use USB-C or
-Bluetooth in D mode; the 2.4G receiver is not supported. Bluetooth is
-experimental. The Pro 3 has no lightbar, audio, firmware flashing, adaptive
-triggers, or touchpad, and these pages are hidden. Rumble is basic left/right
-output only; trigger rumble and raw haptics are unavailable. Star and Profile
-are on-controller functions and are not host-visible inputs.
-
 Flydigi Apex 5 limits in this release: wired USB-C in PC mode only. Adaptive
 triggers, RGB, firmware flashing, device-side profile writing, C/Z, touchpad,
 and microphone are not supported, and these pages are hidden. Rumble is basic
@@ -129,25 +87,6 @@ Flydigi Vader 5 Pro limits in this release: wired USB-C in PC mode only. Adaptiv
 triggers, RGB, firmware flashing, device-side profile writing, touchpad, and
 microphone are not supported, and these pages are hidden. Rumble is basic
 left/right output only; trigger rumble and raw haptics are unavailable.
-
-GameSir Tarantula Pro limits in this release: 2.4 GHz dongle in XInput/PC mode
-only; the wired `3537:1050` mode is not supported yet. Share is exposed as a
-distinct host input, but the M button is an on-controller function and is not
-visible to the host. RGB, firmware flashing, device-side profile writing,
-adaptive triggers, touchpad, and microphone are not supported, and these pages
-are hidden. Rumble is basic left/right output only; trigger rumble and raw
-haptics are unavailable. The sensor axis signs are the initial values and may
-need correction after extended hardware testing.
-
-Nintendo Switch Pro limits in this release: Linux only, through `hid-nintendo`
-evdev nodes in Switch Pro mode. ZL/ZR are digital rather than analog, the
-kernel battery is coarse, and rumble, LEDs, firmware updates, SL/SR, and the
-on-controller back buttons are not supported; these pages are hidden. The
-receiver may remain in `1A34:F517` update mode while idle and reappear as
-`057E:2009` with new event numbers when the controller wakes; Gyro4U re-resolves
-the nodes and keeps the profile by MAC. SPI-based stick and IMU calibration is
-unavailable on this receiver, so gyro center bias uses Gyro4U's normal
-calibration.
 
 ### Remapping
 - Remap buttons to gamepad buttons, keyboard keys, mouse buttons, or scroll wheel directions

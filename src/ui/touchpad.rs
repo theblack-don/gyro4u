@@ -92,8 +92,9 @@ impl DS4UApp {
                     ui.label(
                         RichText::new(
                             "gyro4u owns the touchpad: single-finger pointer motion is disabled. \
-                             Map the physical click under Mapping. Two-finger gestures are \
-                             optional.",
+                             Map the physical click under Mapping; while gestures are enabled, \
+                             one-finger Swipe Up/Down also become mapping sources. Two-finger \
+                             gestures are optional.",
                         )
                         .size(12.0)
                         .italics()

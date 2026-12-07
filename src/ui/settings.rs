@@ -16,7 +16,7 @@ const GALLERY_HEADER_H: f32 = 36.0;
 const GALLERY_HEADER_GAP: f32 = 6.0;
 const GALLERY_RADIUS: f32 = 4.0;
 
-fn gallery_cards() -> [(&'static str, egui::ImageSource<'static>); 7] {
+fn gallery_cards() -> [(&'static str, egui::ImageSource<'static>); 4] {
     [
         (
             "DualSense / DualSense Edge",
@@ -26,22 +26,10 @@ fn gallery_cards() -> [(&'static str, egui::ImageSource<'static>); 7] {
             "Steam Controller (2026)",
             include_image!("../../assets/steam_controller.svg"),
         ),
-        (
-            "Nintendo Switch Pro",
-            include_image!("../../assets/switch_pro.svg"),
-        ),
-        (
-            "8BitDo Pro 3",
-            include_image!("../../assets/eightbitdo_pro3.svg"),
-        ),
         ("Flydigi Apex 5", include_image!("../../assets/apex5.svg")),
         (
             "Flydigi Vader 5 Pro",
             include_image!("../../assets/vader5_pro.svg"),
-        ),
-        (
-            "GameSir Tarantula Pro",
-            include_image!("../../assets/GAMESIR_Controller_White_Line_Art.svg"),
         ),
     ]
 }

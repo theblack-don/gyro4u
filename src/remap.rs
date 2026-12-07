@@ -235,6 +235,78 @@ pub const STICK_DIRS: [Button; 8] = [
     Button::RightStickRight,
 ];
 
+const TOUCHPAD_SWIPE_DISTANCE: i32 = TOUCHPAD_MAX_Y as i32 / 6;
+
+#[derive(Clone, Copy)]
+struct TouchAnchor {
+    id: u8,
+    x: u16,
+    y: u16,
+}
+
+#[derive(Default)]
+struct TouchSwipeState {
+    anchor: Option<TouchAnchor>,
+    latched: Option<Button>,
+    blocked: bool,
+}
+
+impl TouchSwipeState {
+    fn reset(&mut self) {
+        self.anchor = None;
+        self.latched = None;
+        self.blocked = false;
+    }
+
+    fn update(&mut self, s: &ControllerState, enabled: bool) -> Option<Button> {
+        if !enabled {
+            self.reset();
+            return None;
+        }
+
+        let mut points = s.touch_points.iter().filter(|point| point.active);
+        let Some(point) = points.next() else {
+            self.reset();
+            return None;
+        };
+        if points.next().is_some() {
+            self.blocked = true;
+            self.anchor = None;
+            self.latched = None;
+            return None;
+        }
+        if self.blocked {
+            return None;
+        }
+
+        let anchor = match self.anchor {
+            Some(anchor) if anchor.id == point.id => anchor,
+            _ => {
+                self.anchor = Some(TouchAnchor {
+                    id: point.id,
+                    x: point.x,
+                    y: point.y,
+                });
+                self.latched = None;
+                return None;
+            }
+        };
+
+        if self.latched.is_none() {
+            let dx = point.x as i32 - anchor.x as i32;
+            let dy = point.y as i32 - anchor.y as i32;
+            if dy.abs() >= TOUCHPAD_SWIPE_DISTANCE && dy.abs() > dx.abs() {
+                self.latched = Some(if dy < 0 {
+                    Button::TouchpadSwipeUp
+                } else {
+                    Button::TouchpadSwipeDown
+                });
+            }
+        }
+        self.latched
+    }
+}
+
 fn dir_values(raw_x: u8, raw_y: u8) -> [f32; 4] {
     let nx = (raw_x as f32 - 128.0) / 127.0;
     let ny = (raw_y as f32 - 128.0) / 127.0;
@@ -574,6 +646,8 @@ pub struct RemapEngine {
     stick_active: [bool; 8],
     press_state: HashMap<Button, PressState>,
     first_match: HashMap<Button, FirstMatchGesture>,
+    touchpad_gestures: bool,
+    touch_swipe: TouchSwipeState,
 }
 
 impl RemapEngine {
@@ -583,6 +657,8 @@ impl RemapEngine {
             stick_active: [false; 8],
             press_state: HashMap::new(),
             first_match: HashMap::new(),
+            touchpad_gestures: false,
+            touch_swipe: TouchSwipeState::default(),
         }
     }
 
@@ -591,6 +667,11 @@ impl RemapEngine {
         self.stick_active = [false; 8];
         self.press_state.clear();
         self.first_match.clear();
+        self.touch_swipe.reset();
+    }
+
+    pub fn set_touchpad_gestures(&mut self, enabled: bool) {
+        self.touchpad_gestures = enabled;
     }
 
     /// Drop in-flight First Match gestures without disturbing Combine press state.
@@ -615,6 +696,8 @@ impl RemapEngine {
     ) {
         out.clear();
 
+        let swipe = self.touch_swipe.update(s, self.touchpad_gestures);
+
         update_stick_dirs(&mut self.stick_active[0..4], raw_left, sticks.left_deadzone);
         update_stick_dirs(
             &mut self.stick_active[4..8],
@@ -624,7 +707,9 @@ impl RemapEngine {
 
         let mut pressed: Vec<Button> = Vec::new();
         for btn in ALL_BUTTONS {
-            let is_down = if btn.is_stick_dir() {
+            let is_down = if btn.is_touchpad_swipe() {
+                swipe == Some(btn)
+            } else if btn.is_stick_dir() {
                 let index = STICK_DIRS
                     .iter()
                     .position(|dir| *dir == btn)
@@ -950,6 +1035,28 @@ mod tests {
 
     fn key(name: &str) -> Binding {
         Binding::Key(Key::new(name).unwrap())
+    }
+
+    fn touch_state(points: &[(u8, u16, u16)]) -> ControllerState {
+        let mut state = ControllerState {
+            touch_count: points.len().min(2) as u8,
+            ..ControllerState::default()
+        };
+        for (slot, (id, x, y)) in state.touch_points.iter_mut().zip(points) {
+            *slot = TouchPoint {
+                active: true,
+                id: *id,
+                x: *x,
+                y: *y,
+            };
+        }
+        state
+    }
+
+    fn gesture_engine() -> RemapEngine {
+        let mut engine = RemapEngine::new();
+        engine.set_touchpad_gestures(true);
+        engine
     }
 
     fn apply_engine(
@@ -1467,6 +1574,262 @@ mod tests {
         engine.reset();
         apply_engine(&mut engine, &mut blocked, &bindings, false, &mut aux);
         assert!(aux.keys.is_empty());
+    }
+
+    #[test]
+    fn swipe_up_latches_until_lift_and_fires_wheel_once() {
+        let bindings = HashMap::from([(
+            Button::TouchpadSwipeUp,
+            vec![
+                slot(Binding::Gamepad(Button::Cross)),
+                slot(Binding::Wheel(WheelDir::Up)),
+            ],
+        )]);
+        let mut engine = gesture_engine();
+        let mut aux = AuxOutput::default();
+
+        let mut anchor = touch_state(&[(1, 600, 800)]);
+        apply_engine(&mut engine, &mut anchor, &bindings, true, &mut aux);
+        assert_eq!(anchor.buttons, 0);
+        assert_eq!(aux.wheel, (0, 0));
+
+        let mut swipe = touch_state(&[(1, 600, 620)]);
+        apply_engine(&mut engine, &mut swipe, &bindings, true, &mut aux);
+        assert_eq!(swipe.buttons, BTN_CROSS);
+        assert_eq!(aux.wheel, (0, 1));
+
+        let mut held = touch_state(&[(1, 600, 300)]);
+        apply_engine(&mut engine, &mut held, &bindings, true, &mut aux);
+        assert_eq!(held.buttons, BTN_CROSS);
+        assert_eq!(aux.wheel, (0, 0), "wheel stays one-shot while latched");
+
+        let mut lifted = touch_state(&[]);
+        apply_engine(&mut engine, &mut lifted, &bindings, true, &mut aux);
+        assert_eq!(lifted.buttons, 0);
+    }
+
+    #[test]
+    fn swipe_down_latches_until_lift() {
+        let bindings = one(Button::TouchpadSwipeDown, Button::Circle);
+        let mut engine = gesture_engine();
+        let mut aux = AuxOutput::default();
+
+        let mut anchor = touch_state(&[(1, 600, 200)]);
+        apply_engine(&mut engine, &mut anchor, &bindings, true, &mut aux);
+        assert_eq!(anchor.buttons, 0);
+
+        let mut swipe = touch_state(&[(1, 600, 380)]);
+        apply_engine(&mut engine, &mut swipe, &bindings, true, &mut aux);
+        assert_eq!(swipe.buttons, BTN_CIRCLE);
+
+        let mut held = touch_state(&[(1, 600, 700)]);
+        apply_engine(&mut engine, &mut held, &bindings, true, &mut aux);
+        assert_eq!(held.buttons, BTN_CIRCLE);
+
+        let mut lifted = touch_state(&[]);
+        apply_engine(&mut engine, &mut lifted, &bindings, true, &mut aux);
+        assert_eq!(lifted.buttons, 0);
+    }
+
+    #[test]
+    fn swipe_requires_threshold_and_vertical_dominance() {
+        let bindings = HashMap::from([
+            (
+                Button::TouchpadSwipeUp,
+                vec![slot(Binding::Gamepad(Button::Cross))],
+            ),
+            (
+                Button::TouchpadSwipeDown,
+                vec![slot(Binding::Gamepad(Button::Circle))],
+            ),
+        ]);
+        for (from, to) in [
+            ((600, 500), (900, 500)), // horizontal
+            ((600, 600), (900, 400)), // horizontal dominates
+            ((600, 600), (800, 400)), // equal vertical and horizontal
+            ((600, 600), (600, 421)), // up, one unit short
+            ((600, 600), (600, 779)), // down, one unit short
+        ] {
+            let mut engine = gesture_engine();
+            let mut aux = AuxOutput::default();
+            let mut anchor = touch_state(&[(1, from.0, from.1)]);
+            apply_engine(&mut engine, &mut anchor, &bindings, true, &mut aux);
+            let mut moved = touch_state(&[(1, to.0, to.1)]);
+            apply_engine(&mut engine, &mut moved, &bindings, true, &mut aux);
+            assert_eq!(moved.buttons, 0, "{from:?} -> {to:?} must not swipe");
+        }
+    }
+
+    #[test]
+    fn swipe_ignores_horizontal_motion_after_latch() {
+        let bindings = one(Button::TouchpadSwipeUp, Button::Cross);
+        let mut engine = gesture_engine();
+        let mut aux = AuxOutput::default();
+
+        let mut anchor = touch_state(&[(1, 600, 800)]);
+        apply_engine(&mut engine, &mut anchor, &bindings, true, &mut aux);
+        let mut up = touch_state(&[(1, 600, 600)]);
+        apply_engine(&mut engine, &mut up, &bindings, true, &mut aux);
+        assert_eq!(up.buttons, BTN_CROSS);
+
+        let mut sideways = touch_state(&[(1, 900, 600)]);
+        apply_engine(&mut engine, &mut sideways, &bindings, true, &mut aux);
+        assert_eq!(sideways.buttons, BTN_CROSS, "latch holds until lift");
+
+        let mut down = touch_state(&[(1, 600, 1000)]);
+        apply_engine(&mut engine, &mut down, &bindings, true, &mut aux);
+        assert_eq!(
+            down.buttons, BTN_CROSS,
+            "direction cannot change while latched"
+        );
+    }
+
+    #[test]
+    fn second_finger_blocks_swipes_until_all_lift() {
+        let bindings = one(Button::TouchpadSwipeUp, Button::Cross);
+        let mut engine = gesture_engine();
+        let mut aux = AuxOutput::default();
+
+        let mut two = touch_state(&[(1, 600, 800), (2, 700, 800)]);
+        apply_engine(&mut engine, &mut two, &bindings, true, &mut aux);
+        assert_eq!(two.buttons, 0);
+
+        let mut one = touch_state(&[(1, 600, 600)]);
+        apply_engine(&mut engine, &mut one, &bindings, true, &mut aux);
+        assert_eq!(one.buttons, 0, "blocked until every finger lifts");
+
+        let mut still_one = touch_state(&[(1, 600, 300)]);
+        apply_engine(&mut engine, &mut still_one, &bindings, true, &mut aux);
+        assert_eq!(still_one.buttons, 0);
+
+        let mut lifted = touch_state(&[]);
+        apply_engine(&mut engine, &mut lifted, &bindings, true, &mut aux);
+
+        let mut anchor = touch_state(&[(1, 600, 800)]);
+        apply_engine(&mut engine, &mut anchor, &bindings, true, &mut aux);
+        assert_eq!(anchor.buttons, 0);
+
+        let mut swipe = touch_state(&[(1, 600, 600)]);
+        apply_engine(&mut engine, &mut swipe, &bindings, true, &mut aux);
+        assert_eq!(
+            swipe.buttons, BTN_CROSS,
+            "new contact starts a fresh gesture"
+        );
+    }
+
+    #[test]
+    fn second_finger_cancels_a_fired_swipe() {
+        let bindings = one(Button::TouchpadSwipeUp, Button::Cross);
+        let mut engine = gesture_engine();
+        let mut aux = AuxOutput::default();
+
+        let mut anchor = touch_state(&[(1, 600, 800)]);
+        apply_engine(&mut engine, &mut anchor, &bindings, true, &mut aux);
+        let mut swipe = touch_state(&[(1, 600, 600)]);
+        apply_engine(&mut engine, &mut swipe, &bindings, true, &mut aux);
+        assert_eq!(swipe.buttons, BTN_CROSS);
+
+        let mut two = touch_state(&[(1, 600, 600), (2, 700, 700)]);
+        apply_engine(&mut engine, &mut two, &bindings, true, &mut aux);
+        assert_eq!(two.buttons, 0, "second finger cancels the latched swipe");
+
+        let mut one = touch_state(&[(1, 600, 300)]);
+        apply_engine(&mut engine, &mut one, &bindings, true, &mut aux);
+        assert_eq!(one.buttons, 0);
+    }
+
+    #[test]
+    fn swipes_are_disabled_by_default_and_on_toggle_off() {
+        let bindings = one(Button::TouchpadSwipeUp, Button::Cross);
+
+        let mut engine = RemapEngine::new();
+        let mut aux = AuxOutput::default();
+        let mut anchor = touch_state(&[(1, 600, 800)]);
+        apply_engine(&mut engine, &mut anchor, &bindings, true, &mut aux);
+        let mut swipe = touch_state(&[(1, 600, 600)]);
+        apply_engine(&mut engine, &mut swipe, &bindings, true, &mut aux);
+        assert_eq!(swipe.buttons, 0, "gestures are off by default");
+
+        engine.set_touchpad_gestures(true);
+        let mut anchor = touch_state(&[(1, 600, 800)]);
+        apply_engine(&mut engine, &mut anchor, &bindings, true, &mut aux);
+        let mut swipe = touch_state(&[(1, 600, 600)]);
+        apply_engine(&mut engine, &mut swipe, &bindings, true, &mut aux);
+        assert_eq!(swipe.buttons, BTN_CROSS);
+
+        engine.set_touchpad_gestures(false);
+        let mut held = touch_state(&[(1, 600, 600)]);
+        apply_engine(&mut engine, &mut held, &bindings, true, &mut aux);
+        assert_eq!(held.buttons, 0, "disabling clears the latch");
+    }
+
+    #[test]
+    fn touch_id_change_restarts_the_swipe() {
+        let bindings = one(Button::TouchpadSwipeUp, Button::Cross);
+        let mut engine = gesture_engine();
+        let mut aux = AuxOutput::default();
+
+        let mut anchor = touch_state(&[(1, 600, 800)]);
+        apply_engine(&mut engine, &mut anchor, &bindings, true, &mut aux);
+        let mut swipe = touch_state(&[(1, 600, 600)]);
+        apply_engine(&mut engine, &mut swipe, &bindings, true, &mut aux);
+        assert_eq!(swipe.buttons, BTN_CROSS);
+
+        let mut reidentified = touch_state(&[(2, 600, 600)]);
+        apply_engine(&mut engine, &mut reidentified, &bindings, true, &mut aux);
+        assert_eq!(reidentified.buttons, 0, "new id sets a new anchor");
+
+        let mut second = touch_state(&[(2, 600, 400)]);
+        apply_engine(&mut engine, &mut second, &bindings, true, &mut aux);
+        assert_eq!(second.buttons, BTN_CROSS);
+    }
+
+    #[test]
+    fn touchpad_click_and_swipe_coexist() {
+        let bindings = HashMap::from([
+            (Button::Touchpad, vec![slot(key("X"))]),
+            (Button::TouchpadSwipeUp, vec![slot(key("C"))]),
+        ]);
+        let mut engine = gesture_engine();
+        let mut aux = AuxOutput::default();
+
+        let mut anchor = touch_state(&[(1, 600, 800)]);
+        anchor.buttons = BTN_TOUCHPAD;
+        apply_engine(&mut engine, &mut anchor, &bindings, true, &mut aux);
+        assert_eq!(aux.keys, HashSet::from([45]));
+
+        let mut swipe = touch_state(&[(1, 600, 600)]);
+        swipe.buttons = BTN_TOUCHPAD;
+        apply_engine(&mut engine, &mut swipe, &bindings, true, &mut aux);
+        assert_eq!(aux.keys, HashSet::from([45, 46]));
+
+        let mut released = touch_state(&[(1, 600, 700)]);
+        apply_engine(&mut engine, &mut released, &bindings, true, &mut aux);
+        assert_eq!(
+            aux.keys,
+            HashSet::from([46]),
+            "click releases independently"
+        );
+    }
+
+    #[test]
+    fn unbound_swipes_emit_nothing() {
+        let bindings = HashMap::new();
+        let mut engine = gesture_engine();
+        let mut aux = AuxOutput::default();
+
+        let mut anchor = touch_state(&[(1, 600, 800)]);
+        apply_engine(&mut engine, &mut anchor, &bindings, true, &mut aux);
+        let mut swipe = touch_state(&[(1, 600, 600)]);
+        apply_engine(&mut engine, &mut swipe, &bindings, true, &mut aux);
+
+        assert_eq!(swipe.buttons, 0);
+        assert_eq!(swipe.extra_buttons, 0);
+        assert_eq!(swipe.dpad, DPAD_NEUTRAL);
+        assert!(aux.keys.is_empty());
+        assert!(aux.mouse_buttons.is_empty());
+        assert_eq!(aux.wheel, (0, 0));
+        assert_eq!(aux.profile, None);
     }
 
     #[test]

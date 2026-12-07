@@ -8,7 +8,7 @@ use egui::{
 
 use crate::app::DS4UApp;
 use crate::common::TouchpadMode;
-use crate::inputs::{ALL_BUTTONS, AbxyLayout, Button, ControllerKind};
+use crate::inputs::{ALL_BUTTONS, AbxyLayout, Button, ControllerKind, TouchpadKind};
 use crate::keycodes::KEY_TABLE;
 use crate::remap::{
     Binding, BindingSlot, Key, Layer, MouseButton, PressType, ProfileAction, STICK_DIRS,
@@ -28,6 +28,14 @@ use crate::ui::widgets::{
 include!(concat!(env!("OUT_DIR"), "/svg_coords.rs"));
 
 const SVG_VIEWPORT: f32 = 128.0;
+
+const TOUCHPAD_GESTURE_BUTTONS: &[Button] = &[Button::TouchpadSwipeUp, Button::TouchpadSwipeDown];
+const TOUCHPAD_GESTURE_GROUP: (&str, &[Button]) = ("Touchpad Gestures", TOUCHPAD_GESTURE_BUTTONS);
+
+fn touchpad_gestures_available(kind: ControllerKind, mode: TouchpadMode) -> bool {
+    kind.capabilities().touchpad == TouchpadKind::DualSensePanel
+        && mode == TouchpadMode::GesturesOnly
+}
 
 const GROUPS: &[(&str, &[Button])] = &[
     (
@@ -755,7 +763,14 @@ impl DS4UApp {
                 } else {
                     GROUPS
                 };
-                for (title, buttons) in groups {
+                let gestures_available = touchpad_gestures_available(
+                    self.controller_kind.unwrap_or(ControllerKind::DualSense),
+                    self.touchpad.mode,
+                );
+                for (title, buttons) in groups
+                    .iter()
+                    .chain(gestures_available.then_some(&TOUCHPAD_GESTURE_GROUP))
+                {
                     ds_section(ui, &c, title);
                     for btn in *buttons {
                         let summary = self.control_summary(*btn);
@@ -2615,5 +2630,39 @@ mod tests {
         ] {
             assert_eq!(counts.get(&dir), Some(&1), "{dir:?} digital direction");
         }
+    }
+
+    #[test]
+    fn touchpad_gestures_available_only_for_dualsense_panels_in_gestures_mode() {
+        for kind in [ControllerKind::DualSense, ControllerKind::DualSenseEdge] {
+            assert!(touchpad_gestures_available(
+                kind,
+                TouchpadMode::GesturesOnly
+            ));
+            for mode in [
+                TouchpadMode::Disabled,
+                TouchpadMode::Mouse,
+                TouchpadMode::PassThrough,
+            ] {
+                assert!(
+                    !touchpad_gestures_available(kind, mode),
+                    "{kind:?} {mode:?}"
+                );
+            }
+        }
+        for kind in [
+            ControllerKind::SteamController,
+            ControllerKind::SwitchPro,
+            ControllerKind::EightBitDoPro3,
+            ControllerKind::FlydigiApex5,
+            ControllerKind::FlydigiVader5Pro,
+            ControllerKind::GameSirTarantulaPro,
+        ] {
+            assert!(!touchpad_gestures_available(
+                kind,
+                TouchpadMode::GesturesOnly
+            ));
+        }
+        assert!(!TOUCHPAD_GESTURE_BUTTONS.is_empty());
     }
 }

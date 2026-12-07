@@ -550,6 +550,8 @@ pub enum Button {
     GameSirC4,
     GameSirShare,
     Capture,
+    TouchpadSwipeUp,
+    TouchpadSwipeDown,
 }
 
 pub const GAMEPAD_TARGETS: [Button; 23] = [
@@ -741,7 +743,7 @@ pub const TARANTULA_TARGETS: [Button; 27] = [
     Button::GameSirShare,
 ];
 
-pub const ALL_BUTTONS: [Button; 71] = [
+pub const ALL_BUTTONS: [Button; 73] = [
     Button::Cross,
     Button::Circle,
     Button::Square,
@@ -813,9 +815,15 @@ pub const ALL_BUTTONS: [Button; 71] = [
     Button::GameSirC4,
     Button::GameSirShare,
     Button::Capture,
+    Button::TouchpadSwipeUp,
+    Button::TouchpadSwipeDown,
 ];
 
 impl Button {
+    pub fn is_touchpad_swipe(&self) -> bool {
+        matches!(self, Button::TouchpadSwipeUp | Button::TouchpadSwipeDown)
+    }
+
     pub fn is_stick_dir(&self) -> bool {
         matches!(
             self,
@@ -922,7 +930,9 @@ impl Button {
             | Button::VaderC
             | Button::VaderZ
             | Button::VaderCircle
-            | Button::Capture => None,
+            | Button::Capture
+            | Button::TouchpadSwipeUp
+            | Button::TouchpadSwipeDown => None,
         }
     }
 
@@ -982,6 +992,7 @@ impl Button {
             | Button::RightStickDown
             | Button::RightStickLeft
             | Button::RightStickRight => false,
+            Button::TouchpadSwipeUp | Button::TouchpadSwipeDown => false,
             _ => {
                 if let Some(mask) = self.to_bitmask() {
                     s.buttons & mask != 0
@@ -1067,6 +1078,8 @@ impl Button {
             Button::GameSirC4 => "C4",
             Button::GameSirShare => "Share",
             Button::Capture => "Capture",
+            Button::TouchpadSwipeUp => "Swipe Up",
+            Button::TouchpadSwipeDown => "Swipe Down",
         }
     }
 
@@ -1695,7 +1708,7 @@ mod tests {
 
     #[test]
     fn all_buttons_includes_flydigi_extras() {
-        assert_eq!(ALL_BUTTONS.len(), 71);
+        assert_eq!(ALL_BUTTONS.len(), 73);
         for button in [
             Button::ApexLM,
             Button::ApexRM,
@@ -1709,8 +1722,64 @@ mod tests {
             Button::GameSirL4,
             Button::GameSirShare,
             Button::Capture,
+            Button::TouchpadSwipeUp,
+            Button::TouchpadSwipeDown,
         ] {
             assert!(ALL_BUTTONS.contains(&button));
+        }
+    }
+
+    #[test]
+    fn touchpad_swipes_are_source_only() {
+        for button in [Button::TouchpadSwipeUp, Button::TouchpadSwipeDown] {
+            assert!(button.is_touchpad_swipe());
+            assert_eq!(button.to_bitmask(), None);
+            assert_eq!(button.to_extra_mask(), None);
+
+            let mut state = ControllerState {
+                buttons: u32::MAX,
+                extra_buttons: u32::MAX,
+                ..ControllerState::default()
+            };
+            assert!(!button.is_pressed(&state));
+            state.touch_count = 2;
+            state.touch_points = [
+                TouchPoint {
+                    active: true,
+                    id: 1,
+                    x: 0,
+                    y: 0,
+                },
+                TouchPoint {
+                    active: true,
+                    id: 2,
+                    x: TOUCHPAD_MAX_X - 1,
+                    y: TOUCHPAD_MAX_Y - 1,
+                },
+            ];
+            assert!(!button.is_pressed(&state));
+
+            for kind in [
+                ControllerKind::DualSense,
+                ControllerKind::DualSenseEdge,
+                ControllerKind::SteamController,
+                ControllerKind::SwitchPro,
+                ControllerKind::EightBitDoPro3,
+                ControllerKind::FlydigiApex5,
+                ControllerKind::FlydigiVader5Pro,
+                ControllerKind::GameSirTarantulaPro,
+            ] {
+                assert!(
+                    !kind.target_buttons().contains(&button),
+                    "{button:?} must not be a {} output",
+                    kind.label()
+                );
+            }
+        }
+        assert_eq!(Button::TouchpadSwipeUp.label(), "Swipe Up");
+        assert_eq!(Button::TouchpadSwipeDown.label(), "Swipe Down");
+        for button in [Button::Touchpad, Button::Capture, Button::LeftStickUp] {
+            assert!(!button.is_touchpad_swipe());
         }
     }
 

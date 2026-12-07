@@ -31,7 +31,7 @@ use crate::{
     dualsense::{HAPTICS_PACKET_FRAMES, HAPTICS_SAMPLE_RATE},
     gyro::GyroRuntime,
     haptics_stream::generate_packet,
-    inputs::{ControllerKind, ControllerState},
+    inputs::{ControllerKind, ControllerState, TouchpadKind},
     ipc::{
         APP_VERSION, DaemonCommand, DaemonResponse, DaemonStream, IPC_PROTOCOL_VERSION, IpcClient,
         addr_display, bind_daemon, cleanup_endpoint, daemon_endpoint,
@@ -943,7 +943,7 @@ fn gamepad_loop(state: Arc<DaemonState>) {
             at: Instant::now(),
         });
 
-        let (transform, touchpad_allowed) = {
+        let (transform, touchpad_allowed, touchpad_gestures) = {
             let inner = rlock(&state.inner);
             let kind = *rlock(&state.device_kind);
             let touchpad_allowed = !matches!(
@@ -955,7 +955,14 @@ fn gamepad_loop(state: Arc<DaemonState>) {
                         state.touchpad_mode.get(),
                         TouchpadMode::Disabled | TouchpadMode::GesturesOnly
                     )));
-            (inner.active_transform.clone(), touchpad_allowed)
+            let touchpad_gestures = kind.capabilities().touchpad == TouchpadKind::DualSensePanel
+                && state.touchpad_owned.get()
+                && state.touchpad_mode.get() == TouchpadMode::GesturesOnly;
+            (
+                inner.active_transform.clone(),
+                touchpad_allowed,
+                touchpad_gestures,
+            )
         };
 
         let wants_keyboard = transform_has_binding(&transform, |b| matches!(b, Binding::Key(_)));
@@ -1048,6 +1055,7 @@ fn gamepad_loop(state: Arc<DaemonState>) {
         let mut st = p.state;
         transform.apply_axes(&mut st);
         aux.clear();
+        remap.set_touchpad_gestures(touchpad_gestures);
         remap.apply(
             &mut st,
             &transform.button_bindings,
