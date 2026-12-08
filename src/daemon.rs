@@ -361,6 +361,7 @@ fn apply_profile_to_state(state: &Arc<DaemonState>, name: &str) -> String {
     let b = (p.lightbar_b * 255.0) as u8;
     let br = p.lightbar_brightness as u8;
     inner.lightbar_color = (r, g, b, br);
+    inner.active_effect = p.lightbar_effect.clone();
     inner.player_leds = p.player_leds;
     inner.mic_enabled = p.mic_enabled;
 
@@ -401,13 +402,19 @@ fn switch_profile(state: &Arc<DaemonState>, name: &str) -> String {
     settings.remember_profile(kind.profile_group(), &loaded);
     sm.save(&settings);
     {
-        let (color, leds, mic) = {
+        let (color, effect, leds, mic) = {
             let i = rlock(&state.inner);
-            (i.lightbar_color, i.player_leds, i.mic_enabled)
+            (
+                i.lightbar_color,
+                i.active_effect.clone(),
+                i.player_leds,
+                i.mic_enabled,
+            )
         };
         let (r, g, b, br) = color;
         if let Some(ds) = mlock(&state.device).as_mut() {
             let _ = ds.set_lightbar(r, g, b, br);
+            let _ = ds.set_lightbar_effect(effect);
             let _ = ds.set_player_leds(leds);
             let _ = ds.set_mic(mic);
         }
@@ -1165,6 +1172,7 @@ fn activate_controller(
                 || state.motion_request.load(Ordering::Relaxed),
             (
                 i.lightbar_color,
+                i.active_effect.clone(),
                 i.player_leds,
                 i.mic_enabled,
                 i.trigger_left,
@@ -1172,8 +1180,9 @@ fn activate_controller(
             ),
         )
     };
-    let ((r, g, b, br), leds, mic, tl, tr) = snap;
+    let ((r, g, b, br), effect, leds, mic, tl, tr) = snap;
     let _ = controller.set_lightbar(r, g, b, br);
+    let _ = controller.set_lightbar_effect(effect);
     let _ = controller.set_player_leds(leds);
     let _ = controller.set_mic(mic);
     let l = tl.or(Some((0x05, [0u8; 10])));
@@ -1666,9 +1675,13 @@ fn handle_client(stream: DaemonStream, state: Arc<DaemonState>) {
 
             DaemonCommand::SetLightbarEffect { effect } => {
                 let restoring = matches!(effect, LightbarEffect::None);
-                wlock(&state.inner).active_effect = effect;
+                wlock(&state.inner).active_effect = effect.clone();
 
-                if restoring {
+                if rlock(&state.device_kind).is_gamesir() {
+                    if let Some(device) = mlock(&state.device).as_mut() {
+                        let _ = device.set_lightbar_effect(effect);
+                    }
+                } else if restoring {
                     let (r, g, b, br) = rlock(&state.inner).lightbar_color;
                     if let Some(ds) = mlock(&state.device).as_mut() {
                         let _ = ds.set_lightbar(r, g, b, br);
@@ -1907,9 +1920,10 @@ fn handle_client(stream: DaemonStream, state: Arc<DaemonState>) {
                     brightness,
                 } = &cmd
                 {
+                    let is_gamesir = rlock(&state.device_kind).is_gamesir();
                     let mut inner = wlock(&state.inner);
                     inner.lightbar_color = (*r, *g, *b, *brightness);
-                    if !matches!(inner.active_effect, LightbarEffect::None) {
+                    if !is_gamesir && !matches!(inner.active_effect, LightbarEffect::None) {
                         send(&mut writer, DaemonResponse::Ok);
                         continue;
                     }
@@ -2002,6 +2016,10 @@ fn effect_loop(state: Arc<DaemonState>) {
             continue;
         }
 
+        if rlock(&state.device_kind).is_gamesir() {
+            continue;
+        }
+
         if state.update_in_progress.load(Ordering::Relaxed) {
             continue;
         }
@@ -2022,6 +2040,7 @@ fn effect_loop(state: Arc<DaemonState>) {
                 let hue = (t * speed * 360.0) % 360.0;
                 hsv_to_rgb(hue, 1.0, 1.0)
             }
+            LightbarEffect::Radar { .. } => (base_r, base_g, base_b),
             LightbarEffect::Strobe { speed } => {
                 if ((t * speed * 2.0) as u32).is_multiple_of(2) {
                     (base_r, base_g, base_b)

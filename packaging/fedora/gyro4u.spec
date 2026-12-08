@@ -44,9 +44,9 @@ experimental, the 2.4G receiver is not supported, and lightbar, audio, firmware,
 adaptive triggers, and touchpad features are unavailable. Flydigi support is
 wired USB-C PC mode with gyro, basic rumble, and extra buttons. GameSir support
 uses the Tarantula Pro's 2.4 GHz dongle in XInput/PC mode with gyro, basic
-rumble, and the T1-T3, C1-C4, L4/R4, and Share extras; RGB, firmware updates,
-and adaptive triggers are unavailable, and the wired 3537:1050 mode is not
-supported yet.
+rumble, the top light strip, and the T1-T3, C1-C4, L4/R4, and Share extras;
+firmware updates and adaptive triggers are unavailable, and the wired
+3537:1050 mode is not supported yet.
 
 %prep
 %autosetup -n gyro4u-%{version}

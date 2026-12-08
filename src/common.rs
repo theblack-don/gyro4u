@@ -114,6 +114,9 @@ pub enum LightbarEffect {
     Rainbow {
         speed: f32,
     },
+    Radar {
+        speed: f32,
+    },
     Strobe {
         speed: f32,
     },

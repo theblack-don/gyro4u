@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     apex5::{self, Apex5},
-    common::{BatteryInfo, DS_PID, DS_VID, DSE_PID, MicLedState},
+    common::{BatteryInfo, DS_PID, DS_VID, DSE_PID, LightbarEffect, MicLedState},
     dualsense::{DualSense, HAPTICS_PACKET_SAMPLES},
     eightbitdo::{self, EightBitDoPro3},
     gamesir::{self, GameSirTarantulaPro},
@@ -1308,6 +1308,14 @@ impl PhysicalController {
         }
     }
 
+    /// GameSir lighting modes run on the controller; other families animate on the host.
+    pub fn set_lightbar_effect(&mut self, effect: LightbarEffect) -> Result<()> {
+        match &mut self.inner {
+            ControllerInner::GameSir(device) => device.set_lightbar_effect(effect),
+            _ => Ok(()),
+        }
+    }
+
     pub fn set_player_leds(&mut self, leds: u8) -> Result<()> {
         match &mut self.inner {
             ControllerInner::DualSense(device) => device.set_player_leds(leds),
@@ -1646,9 +1654,9 @@ pub fn format_device_report(api: &HidApi, preference: ControllerPreference) -> S
     if gamesir {
         out.push_str(
             "Note: the GameSir Tarantula Pro is supported through its 2.4 GHz dongle in \
-             XInput/PC mode; gyro, basic rumble, and the L4/R4/T1-T3/C1-C4/Share extras are \
-             available, but RGB, firmware updates, and adaptive triggers are not. Wired \
-             3537:1050 is not supported yet.\n",
+             XInput/PC mode; gyro, basic rumble, the top light strip, and the \
+             L4/R4/T1-T3/C1-C4/Share extras are available, but firmware updates and adaptive \
+             triggers are not. Wired 3537:1050 is not supported yet.\n",
         );
     }
     out

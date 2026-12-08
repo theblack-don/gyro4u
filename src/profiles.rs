@@ -175,6 +175,8 @@ pub struct Profile {
     pub lightbar_g: f32,
     pub lightbar_b: f32,
     pub lightbar_brightness: f32,
+    #[serde(default)]
+    pub lightbar_effect: LightbarEffect,
     pub player_leds: u8,
     pub mic_enabled: bool,
     pub stick_left_curve: SensitivityCurve,
@@ -729,6 +731,7 @@ impl Default for Profile {
             lightbar_g: 0.5,
             lightbar_b: 1.0,
             lightbar_brightness: 255.0,
+            lightbar_effect: LightbarEffect::None,
             player_leds: 1,
             mic_enabled: false,
             stick_left_curve: SensitivityCurve::Default,
@@ -896,6 +899,24 @@ mod tests {
         let back: Profile = serde_json::from_str(&json).expect("deserialize");
 
         assert_eq!(back.eightbitdo_abxy_layout, AbxyLayout::Switch);
+    }
+
+    #[test]
+    fn lightbar_effect_round_trips_and_legacy_defaults_to_none() {
+        for effect in [
+            LightbarEffect::Rainbow { speed: 0.25 },
+            LightbarEffect::Radar { speed: 0.5 },
+        ] {
+            let mut p = Profile::default();
+            p.lightbar_effect = effect.clone();
+
+            let json = serde_json::to_string(&p).expect("serialize");
+            let back: Profile = serde_json::from_str(&json).expect("deserialize");
+
+            assert!(back.lightbar_effect == effect);
+        }
+
+        assert!(matches!(legacy().lightbar_effect, LightbarEffect::None));
     }
 
     #[test]

@@ -309,7 +309,7 @@ impl DS4UApp {
                     | Section::Advanced
             );
         }
-        if self.is_eightbitdo() || self.is_flydigi() || self.is_gamesir() {
+        if self.is_eightbitdo() || self.is_flydigi() {
             return !matches!(
                 section,
                 Section::Triggers
@@ -317,6 +317,12 @@ impl DS4UApp {
                     | Section::Lightbar
                     | Section::Audio
                     | Section::Advanced
+            );
+        }
+        if self.is_gamesir() {
+            return !matches!(
+                section,
+                Section::Triggers | Section::Touchpad | Section::Audio | Section::Advanced
             );
         }
         true

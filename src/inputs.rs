@@ -399,6 +399,7 @@ impl ControllerKind {
             ControllerFamily::Steam => ControllerCapabilities {
                 kind: self,
                 lightbar: false,
+                lightbar_effects: false,
                 player_leds: false,
                 microphone: false,
                 adaptive_triggers: false,
@@ -412,6 +413,7 @@ impl ControllerKind {
             ControllerFamily::Nintendo => ControllerCapabilities {
                 kind: self,
                 lightbar: false,
+                lightbar_effects: false,
                 player_leds: false,
                 microphone: false,
                 adaptive_triggers: false,
@@ -422,11 +424,24 @@ impl ControllerKind {
                 motion: true,
                 touchpad: TouchpadKind::None,
             },
-            ControllerFamily::EightBitDo
-            | ControllerFamily::Flydigi
-            | ControllerFamily::GameSir => ControllerCapabilities {
+            ControllerFamily::EightBitDo | ControllerFamily::Flydigi => ControllerCapabilities {
                 kind: self,
                 lightbar: false,
+                lightbar_effects: false,
+                player_leds: false,
+                microphone: false,
+                adaptive_triggers: false,
+                haptics: false,
+                trackpad_haptics: false,
+                rumble: true,
+                firmware: false,
+                motion: true,
+                touchpad: TouchpadKind::None,
+            },
+            ControllerFamily::GameSir => ControllerCapabilities {
+                kind: self,
+                lightbar: true,
+                lightbar_effects: true,
                 player_leds: false,
                 microphone: false,
                 adaptive_triggers: false,
@@ -440,6 +455,7 @@ impl ControllerKind {
             ControllerFamily::DualSense => ControllerCapabilities {
                 kind: self,
                 lightbar: true,
+                lightbar_effects: true,
                 player_leds: true,
                 microphone: true,
                 adaptive_triggers: true,
@@ -465,6 +481,7 @@ pub enum TouchpadKind {
 pub struct ControllerCapabilities {
     pub kind: ControllerKind,
     pub lightbar: bool,
+    pub lightbar_effects: bool,
     pub player_leds: bool,
     pub microphone: bool,
     pub adaptive_triggers: bool,
@@ -1182,6 +1199,7 @@ mod tests {
     fn capabilities_gate_sony_only_features_for_steam() {
         let steam = ControllerKind::SteamController.capabilities();
         assert!(!steam.lightbar);
+        assert!(!steam.lightbar_effects);
         assert!(!steam.player_leds);
         assert!(!steam.microphone);
         assert!(!steam.adaptive_triggers);
@@ -1195,6 +1213,7 @@ mod tests {
         for kind in [ControllerKind::DualSense, ControllerKind::DualSenseEdge] {
             let sony = kind.capabilities();
             assert!(sony.lightbar);
+            assert!(sony.lightbar_effects);
             assert!(sony.adaptive_triggers);
             assert!(sony.haptics);
             assert!(!sony.trackpad_haptics);
@@ -1208,6 +1227,7 @@ mod tests {
     fn eightbitdo_capabilities_are_rumble_and_motion_only() {
         let pad = ControllerKind::EightBitDoPro3.capabilities();
         assert!(!pad.lightbar);
+        assert!(!pad.lightbar_effects);
         assert!(!pad.player_leds);
         assert!(!pad.microphone);
         assert!(!pad.adaptive_triggers);
@@ -1227,6 +1247,7 @@ mod tests {
     fn apex5_capabilities_are_rumble_and_motion_only() {
         let pad = ControllerKind::FlydigiApex5.capabilities();
         assert!(!pad.lightbar);
+        assert!(!pad.lightbar_effects);
         assert!(!pad.player_leds);
         assert!(!pad.microphone);
         assert!(!pad.adaptive_triggers);
@@ -1249,6 +1270,7 @@ mod tests {
     fn vader5_capabilities_match_apex5_and_use_its_family() {
         let pad = ControllerKind::FlydigiVader5Pro.capabilities();
         assert!(!pad.lightbar);
+        assert!(!pad.lightbar_effects);
         assert!(!pad.player_leds);
         assert!(!pad.microphone);
         assert!(!pad.adaptive_triggers);
@@ -1271,9 +1293,10 @@ mod tests {
     }
 
     #[test]
-    fn gamesir_capabilities_are_rumble_and_motion_only() {
+    fn gamesir_capabilities_include_native_lightbar() {
         let pad = ControllerKind::GameSirTarantulaPro.capabilities();
-        assert!(!pad.lightbar);
+        assert!(pad.lightbar);
+        assert!(pad.lightbar_effects);
         assert!(!pad.player_leds);
         assert!(!pad.microphone);
         assert!(!pad.adaptive_triggers);
@@ -1299,6 +1322,7 @@ mod tests {
     fn nintendo_capabilities_are_motion_only() {
         let pad = ControllerKind::SwitchPro.capabilities();
         assert!(!pad.lightbar);
+        assert!(!pad.lightbar_effects);
         assert!(!pad.player_leds);
         assert!(!pad.microphone);
         assert!(!pad.adaptive_triggers);

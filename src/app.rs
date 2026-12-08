@@ -1163,6 +1163,7 @@ impl DS4UApp {
         self.lightbar.g = profile.lightbar_g;
         self.lightbar.b = profile.lightbar_b;
         self.lightbar.brightness = profile.lightbar_brightness;
+        self.lightbar_effect = profile.lightbar_effect.clone();
         self.player_leds = profile.player_leds;
         self.microphone.enabled = profile.mic_enabled;
 
@@ -1218,6 +1219,7 @@ impl DS4UApp {
         self.settings_manager.save(&self.settings);
 
         self.apply_lightbar();
+        self.apply_lightbar_effect();
         self.apply_player_leds();
         self.apply_microphone();
         self.apply_input_transform();
@@ -1265,6 +1267,7 @@ impl DS4UApp {
         profile.lightbar_g = self.lightbar.g;
         profile.lightbar_b = self.lightbar.b;
         profile.lightbar_brightness = self.lightbar.brightness;
+        profile.lightbar_effect = self.lightbar_effect.clone();
         profile.player_leds = self.player_leds;
         profile.mic_enabled = self.microphone.enabled;
 

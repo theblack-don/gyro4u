@@ -52,6 +52,10 @@ impl ControllerBackend for DirectBackend {
     fn set_trigger_effects(&self, left: Option<(u8, [u8; 10])>, right: Option<(u8, [u8; 10])>) {
         let _ = mlock(&self.0).set_trigger_effects(left, right);
     }
+
+    fn set_lightbar_effect(&self, effect: LightbarEffect) {
+        let _ = mlock(&self.0).set_lightbar_effect(effect);
+    }
 }
 
 impl ControllerBackend for IpcBackend {

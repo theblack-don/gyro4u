@@ -1,4 +1,4 @@
-use egui::{Color32, Ui};
+use egui::{Color32, RichText, Ui};
 
 use crate::ui::widgets::{
     ds_label, ds_pill_button, ds_row, ds_section, ds_slider, ds_swatch, ds_value_pct, ds_value_text,
@@ -8,6 +8,12 @@ use crate::{app::DS4UApp, common::LightbarEffect};
 impl DS4UApp {
     pub(crate) fn render_lightbar_section(&mut self, ui: &mut Ui) {
         let c = self.theme.colors.clone();
+        let gamesir = self.is_gamesir();
+        let show_effects = self
+            .capabilities()
+            .is_some_and(|caps| caps.lightbar_effects)
+            && (self.ipc.is_some() || gamesir);
+        let show_player_leds = self.capabilities().is_some_and(|caps| caps.player_leds);
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -67,7 +73,17 @@ impl DS4UApp {
                     ds_value_pct(ui, self.lightbar.brightness / 255.0 * 100.0);
                 });
 
-                if self.ipc.is_some() {
+                if gamesir {
+                    ui.label(
+                        RichText::new(
+                            "Brightness and effect mode are global to the controller lighting.",
+                        )
+                        .size(11.0)
+                        .color(c.text_dim()),
+                    );
+                }
+
+                if show_effects {
                     ds_section(ui, &c, "LED Effects");
                     ds_row(ui, |ui| {
                         ds_label(ui, "Mode");
@@ -75,7 +91,10 @@ impl DS4UApp {
                         let n = matches!(self.lightbar_effect, None);
                         let b = matches!(self.lightbar_effect, Breath { .. });
                         let r = matches!(self.lightbar_effect, Rainbow { .. });
+                        let radar = matches!(self.lightbar_effect, Radar { .. });
                         let s = matches!(self.lightbar_effect, Strobe { .. });
+                        let breath_speed = if gamesir { 1.5 } else { 0.4 };
+                        let rainbow_speed = if gamesir { 0.5 } else { 0.15 };
                         ui.horizontal_wrapped(|ui| {
                             let mut select =
                                 |ui: &mut Ui, label: &str, active: bool, new: LightbarEffect| {
@@ -85,12 +104,31 @@ impl DS4UApp {
                                         if matches!(self.lightbar_effect, LightbarEffect::None) {
                                             self.apply_lightbar();
                                         }
+                                        self.sync_profile();
                                     }
                                 };
                             select(ui, "Static", n, None);
-                            select(ui, "Breathe", b, Breath { speed: 0.4 });
-                            select(ui, "Rainbow", r, Rainbow { speed: 0.15 });
-                            select(ui, "Strobe", s, Strobe { speed: 4.0 });
+                            select(
+                                ui,
+                                "Breathe",
+                                b,
+                                Breath {
+                                    speed: breath_speed,
+                                },
+                            );
+                            select(
+                                ui,
+                                "Rainbow",
+                                r,
+                                Rainbow {
+                                    speed: rainbow_speed,
+                                },
+                            );
+                            if gamesir {
+                                select(ui, "Radar", radar, Radar { speed: 0.5 });
+                            } else {
+                                select(ui, "Strobe", s, Strobe { speed: 4.0 });
+                            }
                         });
                     });
 
@@ -134,6 +172,24 @@ impl DS4UApp {
                                 );
                             });
                         }
+                        LightbarEffect::Radar { speed } => {
+                            ds_row(ui, |ui| {
+                                ds_label(ui, "Speed");
+                                if ds_slider(ui, &c, speed, 0.05..=1.0).changed() {
+                                    effect_changed = true;
+                                }
+                                ds_value_text(
+                                    ui,
+                                    if *speed < 0.2 {
+                                        "slow"
+                                    } else if *speed < 0.5 {
+                                        "medium"
+                                    } else {
+                                        "fast"
+                                    },
+                                );
+                            });
+                        }
                         LightbarEffect::Strobe { speed } => {
                             ds_row(ui, |ui| {
                                 ds_label(ui, "Speed");
@@ -147,25 +203,28 @@ impl DS4UApp {
                     if effect_changed {
                         self.lightbar_effect = effect_clone;
                         self.apply_lightbar_effect();
+                        self.sync_profile();
                     }
                 }
 
-                ds_section(ui, &c, "Player Indicator");
-                ds_row(ui, |ui| {
-                    ds_label(ui, "Player");
-                    ui.horizontal_wrapped(|ui| {
-                        for i in 0..=7u8 {
-                            let active = self.player_leds == i;
-                            if ds_pill_button(ui, &c, &format!("{}", i + 1), active).clicked()
-                                && !active
-                            {
-                                self.player_leds = i;
-                                self.apply_player_leds();
-                                self.sync_profile();
+                if show_player_leds {
+                    ds_section(ui, &c, "Player Indicator");
+                    ds_row(ui, |ui| {
+                        ds_label(ui, "Player");
+                        ui.horizontal_wrapped(|ui| {
+                            for i in 0..=7u8 {
+                                let active = self.player_leds == i;
+                                if ds_pill_button(ui, &c, &format!("{}", i + 1), active).clicked()
+                                    && !active
+                                {
+                                    self.player_leds = i;
+                                    self.apply_player_leds();
+                                    self.sync_profile();
+                                }
                             }
-                        }
+                        });
                     });
-                });
+                }
             });
     }
 }

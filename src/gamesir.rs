@@ -19,7 +19,7 @@ use anyhow::{Context, Result, bail};
 use hidapi::{DeviceInfo as HidDeviceInfo, HidApi, HidDevice};
 
 use crate::{
-    common::BatteryInfo,
+    common::{BatteryInfo, LightbarEffect},
     inputs::{
         BTN_CIRCLE, BTN_CREATE, BTN_CROSS, BTN_GAMESIR_C1, BTN_GAMESIR_C2, BTN_GAMESIR_C3,
         BTN_GAMESIR_C4, BTN_GAMESIR_L4, BTN_GAMESIR_R4, BTN_GAMESIR_SHARE, BTN_GAMESIR_T1,
@@ -41,6 +41,20 @@ pub const GAMESIR_OP_GET_INFO: u8 = 0x01;
 pub const GAMESIR_OP_SET_RAW: u8 = 0x02;
 pub const GAMESIR_OP_STATE: u8 = 0x03;
 pub const GAMESIR_OP_RUMBLE: u8 = 0x04;
+
+pub const GAMESIR_LIGHT_OBJECT: u8 = 0x07;
+pub const GAMESIR_LIGHT_OP_PARAM: u8 = 0x01;
+pub const GAMESIR_LIGHT_OP_COLOR: u8 = 0x03;
+pub const GAMESIR_LIGHT_PANEL: u8 = 0x04;
+
+#[allow(dead_code)] // Full native mode set; not every mode is exposed by the UI.
+pub const GAMESIR_LIGHT_MODE_OFF: u8 = 0;
+pub const GAMESIR_LIGHT_MODE_ALWAYS_ON: u8 = 1;
+pub const GAMESIR_LIGHT_MODE_BREATHING: u8 = 2;
+#[allow(dead_code)]
+pub const GAMESIR_LIGHT_MODE_PHANTOM_COLOR: u8 = 3;
+pub const GAMESIR_LIGHT_MODE_STREAMER: u8 = 4;
+pub const GAMESIR_LIGHT_MODE_RADAR: u8 = 5;
 
 pub const GAMESIR_OUTPUT_LEN: usize = 32;
 pub const GAMESIR_STATE_LEN: usize = 27;
@@ -131,6 +145,77 @@ pub fn get_info_report() -> Vec<u8> {
 
 pub fn rumble_report(left: u8, right: u8) -> Vec<u8> {
     out_frame(GAMESIR_OBJECT, GAMESIR_OP_RUMBLE, &[left, right, 0, 0])
+}
+
+pub fn light_param_report(brightness: u8, speed: u8, mode: u8) -> Vec<u8> {
+    out_frame(
+        GAMESIR_LIGHT_OBJECT,
+        GAMESIR_LIGHT_OP_PARAM,
+        &[brightness, speed, mode],
+    )
+}
+
+pub fn light_color_report(name: u8, colors: &[[u8; 3]; 4]) -> Vec<u8> {
+    let mut payload = [0u8; 13];
+    payload[0] = name;
+    for (slot, color) in colors.iter().enumerate() {
+        payload[1 + slot * 3..1 + slot * 3 + 3].copy_from_slice(color);
+    }
+    out_frame(GAMESIR_LIGHT_OBJECT, GAMESIR_LIGHT_OP_COLOR, &payload)
+}
+
+/// Convert RGB to the firmware's hue byte plus 0-100 saturation and value.
+pub fn rgb_to_hsv(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+    let r = f32::from(r) / 255.0;
+    let g = f32::from(g) / 255.0;
+    let b = f32::from(b) / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+
+    let hue = if delta == 0.0 {
+        0.0
+    } else if max == r {
+        60.0 * (((g - b) / delta) % 6.0)
+    } else if max == g {
+        60.0 * ((b - r) / delta + 2.0)
+    } else {
+        60.0 * ((r - g) / delta + 4.0)
+    };
+    let hue = if hue < 0.0 { hue + 360.0 } else { hue };
+    let saturation = if max == 0.0 { 0.0 } else { delta / max * 100.0 };
+    (
+        (hue * 255.0 / 360.0).round().clamp(0.0, 255.0) as u8,
+        saturation.round().clamp(0.0, 100.0) as u8,
+        (max * 100.0).round().clamp(0.0, 100.0) as u8,
+    )
+}
+
+fn brightness_pct(brightness: u8) -> u8 {
+    ((u16::from(brightness) * 100 + 127) / 255) as u8
+}
+
+fn effect_speed_pct(speed: f32, min: f32, max: f32) -> u8 {
+    (((speed - min) / (max - min) * 100.0).clamp(0.0, 100.0)).round() as u8
+}
+
+fn light_effect_params(effect: &LightbarEffect) -> (u8, u8) {
+    match effect {
+        LightbarEffect::None => (GAMESIR_LIGHT_MODE_ALWAYS_ON, 100),
+        LightbarEffect::Breath { speed } => (
+            GAMESIR_LIGHT_MODE_BREATHING,
+            effect_speed_pct(*speed, 0.1, 3.0),
+        ),
+        LightbarEffect::Rainbow { speed } => (
+            GAMESIR_LIGHT_MODE_STREAMER,
+            effect_speed_pct(*speed, 0.05, 1.0),
+        ),
+        LightbarEffect::Radar { speed } => (
+            GAMESIR_LIGHT_MODE_RADAR,
+            effect_speed_pct(*speed, 0.05, 1.0),
+        ),
+        LightbarEffect::Strobe { .. } => (GAMESIR_LIGHT_MODE_ALWAYS_ON, 100),
+    }
 }
 
 /// Parse a `06 0e 0a 01 ...` GetInfo reply.
@@ -462,6 +547,10 @@ pub struct GameSirTarantulaPro {
     sensor_start: Instant,
     gyro_bias: [i16; 3],
     gyro_bias_tracker: GyroBiasTracker,
+    panel_hsv: [u8; 3],
+    light_brightness: u8,
+    light_mode: u8,
+    light_speed: u8,
 }
 
 impl GameSirTarantulaPro {
@@ -540,6 +629,10 @@ impl GameSirTarantulaPro {
                 sensor_start: Instant::now(),
                 gyro_bias: [0; 3],
                 gyro_bias_tracker: GyroBiasTracker::new(),
+                panel_hsv: [170, 100, 100],
+                light_brightness: 255,
+                light_mode: GAMESIR_LIGHT_MODE_ALWAYS_ON,
+                light_speed: 100,
             };
 
             if let Ok(info) = driver.read_get_info() {
@@ -804,8 +897,38 @@ impl GameSirTarantulaPro {
         self.restore_on_drop = false;
     }
 
-    pub fn set_lightbar(&mut self, _r: u8, _g: u8, _b: u8, _brightness: u8) -> Result<()> {
-        Ok(())
+    pub fn set_lightbar(&mut self, r: u8, g: u8, b: u8, brightness: u8) -> Result<()> {
+        let (hue, saturation, _) = rgb_to_hsv(r, g, b);
+        let value = if r == 0 && g == 0 && b == 0 {
+            0
+        } else {
+            brightness_pct(brightness)
+        };
+        self.panel_hsv = [hue, saturation, value];
+        self.light_brightness = brightness;
+        self.write_light_state()
+    }
+
+    pub fn set_lightbar_effect(&mut self, effect: LightbarEffect) -> Result<()> {
+        let (mode, speed) = light_effect_params(&effect);
+        self.light_mode = mode;
+        self.light_speed = speed;
+        self.write_light_state()
+    }
+
+    /// Preserve the active mode and speed so color changes do not cancel effects.
+    fn write_light_state(&mut self) -> Result<()> {
+        let brightness = brightness_pct(self.light_brightness);
+        self.write_report(&light_param_report(
+            brightness,
+            self.light_speed,
+            self.light_mode,
+        ))?;
+        let panel = self.panel_hsv;
+        self.write_report(&light_color_report(
+            GAMESIR_LIGHT_PANEL,
+            &[panel, [0; 3], [0; 3], [0; 3]],
+        ))
     }
 
     pub fn set_lightbar_enabled(&mut self, _enabled: bool) -> Result<()> {
@@ -941,6 +1064,94 @@ mod tests {
             &[0x07, 0x07, 0x0a, 0x04, 0x40, 0x80, 0x00, 0x00]
         );
         assert!(rumble[8..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn builds_light_frames() {
+        let param = light_param_report(80, 50, GAMESIR_LIGHT_MODE_ALWAYS_ON);
+        assert_eq!(param.len(), 32);
+        assert_eq!(&param[..7], &[0x07, 0x06, 0x07, 0x01, 80, 50, 1]);
+        assert!(param[7..].iter().all(|byte| *byte == 0));
+
+        let color = light_color_report(
+            GAMESIR_LIGHT_PANEL,
+            &[[0xaa, 100, 50], [0, 0, 0], [0, 0, 0], [0, 0, 0]],
+        );
+        assert_eq!(color.len(), 32);
+        assert_eq!(
+            &color[..8],
+            &[0x07, 0x10, 0x07, 0x03, 0x04, 0xaa, 0x64, 0x32]
+        );
+        assert!(color[8..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn converts_rgb_to_hsv_bytes() {
+        assert_eq!(rgb_to_hsv(255, 0, 0), (0, 100, 100));
+        assert_eq!(rgb_to_hsv(0, 255, 0), (85, 100, 100));
+        assert_eq!(rgb_to_hsv(0, 0, 255), (170, 100, 100));
+        assert_eq!(rgb_to_hsv(0, 0, 0), (0, 0, 0));
+        assert_eq!(rgb_to_hsv(255, 255, 255), (0, 0, 100));
+    }
+
+    #[test]
+    fn converts_brightness_to_percent() {
+        assert_eq!(brightness_pct(0), 0);
+        assert_eq!(brightness_pct(128), 50);
+        assert_eq!(brightness_pct(255), 100);
+    }
+
+    #[test]
+    fn maps_effects_to_native_modes_and_speeds() {
+        assert_eq!(light_effect_params(&LightbarEffect::None), (1, 100));
+        assert_eq!(
+            light_effect_params(&LightbarEffect::Breath { speed: 0.1 }),
+            (2, 0)
+        );
+        assert_eq!(
+            light_effect_params(&LightbarEffect::Breath { speed: 3.0 }),
+            (2, 100)
+        );
+        assert_eq!(
+            light_effect_params(&LightbarEffect::Breath { speed: 1.55 }),
+            (2, 50)
+        );
+        assert_eq!(
+            light_effect_params(&LightbarEffect::Rainbow { speed: 0.05 }),
+            (4, 0)
+        );
+        assert_eq!(
+            light_effect_params(&LightbarEffect::Rainbow { speed: 1.0 }),
+            (4, 100)
+        );
+        assert_eq!(
+            light_effect_params(&LightbarEffect::Radar { speed: 0.05 }),
+            (5, 0)
+        );
+        assert_eq!(
+            light_effect_params(&LightbarEffect::Radar { speed: 1.0 }),
+            (5, 100)
+        );
+        assert_eq!(
+            light_effect_params(&LightbarEffect::Strobe { speed: 4.0 }),
+            (1, 100)
+        );
+    }
+
+    #[test]
+    fn clamps_effect_speeds() {
+        assert_eq!(
+            light_effect_params(&LightbarEffect::Breath { speed: -1.0 }),
+            (2, 0)
+        );
+        assert_eq!(
+            light_effect_params(&LightbarEffect::Rainbow { speed: 99.0 }),
+            (4, 100)
+        );
+        assert_eq!(
+            light_effect_params(&LightbarEffect::Radar { speed: 0.0 }),
+            (5, 0)
+        );
     }
 
     #[test]
