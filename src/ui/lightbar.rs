@@ -76,7 +76,8 @@ impl DS4UApp {
                 if gamesir {
                     ui.label(
                         RichText::new(
-                            "Brightness and effect mode are global to the controller lighting.",
+                            "The top strip and Home ring share the selected color; brightness \
+                             and effect mode are global.",
                         )
                         .size(11.0)
                         .color(c.text_dim()),

@@ -45,6 +45,7 @@ pub const GAMESIR_OP_RUMBLE: u8 = 0x04;
 pub const GAMESIR_LIGHT_OBJECT: u8 = 0x07;
 pub const GAMESIR_LIGHT_OP_PARAM: u8 = 0x01;
 pub const GAMESIR_LIGHT_OP_COLOR: u8 = 0x03;
+pub const GAMESIR_LIGHT_HOME: u8 = 0x00;
 pub const GAMESIR_LIGHT_PANEL: u8 = 0x04;
 
 #[allow(dead_code)] // Full native mode set; not every mode is exposed by the UI.
@@ -925,10 +926,10 @@ impl GameSirTarantulaPro {
             self.light_mode,
         ))?;
         let panel = self.panel_hsv;
-        self.write_report(&light_color_report(
-            GAMESIR_LIGHT_PANEL,
-            &[panel, [0; 3], [0; 3], [0; 3]],
-        ))
+        for zone in [GAMESIR_LIGHT_PANEL, GAMESIR_LIGHT_HOME] {
+            self.write_report(&light_color_report(zone, &[panel, [0; 3], [0; 3], [0; 3]]))?;
+        }
+        Ok(())
     }
 
     pub fn set_lightbar_enabled(&mut self, _enabled: bool) -> Result<()> {
@@ -1083,6 +1084,17 @@ mod tests {
             &[0x07, 0x10, 0x07, 0x03, 0x04, 0xaa, 0x64, 0x32]
         );
         assert!(color[8..].iter().all(|byte| *byte == 0));
+
+        let home = light_color_report(
+            GAMESIR_LIGHT_HOME,
+            &[[0xaa, 100, 50], [0, 0, 0], [0, 0, 0], [0, 0, 0]],
+        );
+        assert_eq!(home.len(), 32);
+        assert_eq!(
+            &home[..8],
+            &[0x07, 0x10, 0x07, 0x03, 0x00, 0xaa, 0x64, 0x32]
+        );
+        assert!(home[8..].iter().all(|byte| *byte == 0));
     }
 
     #[test]
