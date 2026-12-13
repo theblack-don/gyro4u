@@ -3,7 +3,10 @@ use std::time::{Duration, Instant};
 use egui::{Color32, RichText, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::app::DS4UApp;
-use crate::gyro::{GyroAcceleration, GyroActivation, GyroConfig, RAW_COUNTS_PER_DPS};
+use crate::gyro::{
+    GyroAcceleration, GyroActivation, GyroConfig, GyroOutputMode, GyroStickCurve,
+    RAW_COUNTS_PER_DPS,
+};
 use crate::inputs::{AbxyLayout, Button, ControllerKind, ControllerState};
 use crate::state::GyroCalibration;
 use crate::theme::ThemeColors;
@@ -604,14 +607,56 @@ impl DS4UApp {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ds_section(ui, &c, "Gyro to Mouse");
+                ds_section(ui, &c, "Gyro Output");
 
                 ds_row(ui, |ui| {
-                    ds_label(ui, "Gyro to mouse");
+                    ds_label(ui, "Gyro output");
                     if ds_toggle(ui, &c, &mut cfg.enabled).changed() {
                         changed = true;
                     }
                 });
+
+                ds_row(ui, |ui| {
+                    ds_label(ui, "Output");
+                    for mode in [
+                        GyroOutputMode::Mouse,
+                        GyroOutputMode::RightStick,
+                        GyroOutputMode::LeftStick,
+                    ] {
+                        if ds_pill_button(ui, &c, mode.label(), cfg.output == mode).clicked() {
+                            cfg.output = mode;
+                            changed = true;
+                        }
+                        ui.add_space(6.0);
+                    }
+                });
+
+                if cfg.output.is_stick() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(ROW_PAD_X);
+                        ui.label(
+                            RichText::new(
+                                "Gyro deflection is added to the physical stick after the \
+                                 Sticks page response. Set the in-game stick deadzone to 0 for \
+                                 best precision. On Proton, start the daemon before the game.",
+                            )
+                            .size(12.0)
+                            .italics()
+                            .color(c.text_dim()),
+                        );
+                    });
+                    if !self.using_daemon() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(ROW_PAD_X);
+                            ui.label(
+                                RichText::new("Stick output requires the gyro4u daemon.")
+                                    .size(12.0)
+                                    .italics()
+                                    .color(c.warning()),
+                            );
+                        });
+                    }
+                }
 
                 if !cfg.enabled {
                     ui.horizontal(|ui| {
@@ -668,73 +713,142 @@ impl DS4UApp {
                 });
 
                 ds_section(ui, &c, "Response");
-                ds_row(ui, |ui| {
-                    ds_label(ui, "Dots per 360°");
-                    if ds_slider(ui, &c, &mut cfg.dots_per_360, 1000.0..=20000.0).changed() {
-                        changed = true;
-                    }
-                    ds_value_text(ui, &format!("{}", cfg.dots_per_360.round() as i32));
-                });
-                ui.horizontal(|ui| {
-                    ui.add_space(ROW_PAD_X);
-                    ui.label(
-                        RichText::new(
-                            "Mouse counts your game needs for a 360° turn; 6545 is Valve's default.",
-                        )
-                        .size(12.0)
-                        .italics()
-                        .color(c.text_dim()),
-                    );
-                });
-
-                ds_row(ui, |ui| {
-                    ds_label(ui, "Gyro ° Sensitivity");
-                    if ds_slider(ui, &c, &mut cfg.sensitivity, 0.1..=10.0).changed() {
-                        changed = true;
-                    }
-                    ds_value_text(ui, &format!("{:.2}x", cfg.sensitivity));
-                });
-
-                ds_row(ui, |ui| {
-                    ds_label(ui, "Output Mixer");
-                    if ds_slider(ui, &c, &mut cfg.output_mixer, -1.0..=1.0).changed() {
-                        changed = true;
-                    }
-                    ds_value_text(ui, &format!("{}%", (cfg.output_mixer * 100.0).round() as i32));
-                });
-                ui.horizontal(|ui| {
-                    ui.add_space(ROW_PAD_X);
-                    ui.label(
-                        RichText::new(
-                            "0% is 1:1; negative attenuates vertical and positive attenuates horizontal output.",
-                        )
-                        .size(12.0)
-                        .italics()
-                        .color(c.text_dim()),
-                    );
-                });
-
-                ds_row(ui, |ui| {
-                    ds_label(ui, "Acceleration");
-                    for option in [
-                        GyroAcceleration::Off,
-                        GyroAcceleration::Linear,
-                        GyroAcceleration::Relaxed,
-                        GyroAcceleration::Aggressive,
-                    ] {
-                        let label = match option {
-                            GyroAcceleration::Off => "Off",
-                            GyroAcceleration::Linear => "Linear",
-                            GyroAcceleration::Relaxed => "Relaxed",
-                            GyroAcceleration::Aggressive => "Aggressive",
-                        };
-                        if ds_pill_button(ui, &c, label, cfg.acceleration == option).clicked() {
-                            cfg.acceleration = option;
+                if cfg.output == GyroOutputMode::Mouse {
+                    ds_row(ui, |ui| {
+                        ds_label(ui, "Dots per 360°");
+                        if ds_slider(ui, &c, &mut cfg.dots_per_360, 1000.0..=20000.0).changed() {
                             changed = true;
                         }
-                        ui.add_space(6.0);
-                    }
-                });
+                        ds_value_text(ui, &format!("{}", cfg.dots_per_360.round() as i32));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_space(ROW_PAD_X);
+                        ui.label(
+                            RichText::new(
+                                "Mouse counts your game needs for a 360° turn; 6545 is Valve's default.",
+                            )
+                            .size(12.0)
+                            .italics()
+                            .color(c.text_dim()),
+                        );
+                    });
+
+                    ds_row(ui, |ui| {
+                        ds_label(ui, "Gyro ° Sensitivity");
+                        if ds_slider(ui, &c, &mut cfg.sensitivity, 0.1..=10.0).changed() {
+                            changed = true;
+                        }
+                        ds_value_text(ui, &format!("{:.2}x", cfg.sensitivity));
+                    });
+
+                    ds_row(ui, |ui| {
+                        ds_label(ui, "Output Mixer");
+                        if ds_slider(ui, &c, &mut cfg.output_mixer, -1.0..=1.0).changed() {
+                            changed = true;
+                        }
+                        ds_value_text(
+                            ui,
+                            &format!("{}%", (cfg.output_mixer * 100.0).round() as i32),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_space(ROW_PAD_X);
+                        ui.label(
+                            RichText::new(
+                                "0% is 1:1; negative attenuates vertical and positive attenuates horizontal output.",
+                            )
+                            .size(12.0)
+                            .italics()
+                            .color(c.text_dim()),
+                        );
+                    });
+
+                    ds_row(ui, |ui| {
+                        ds_label(ui, "Acceleration");
+                        for option in [
+                            GyroAcceleration::Off,
+                            GyroAcceleration::Linear,
+                            GyroAcceleration::Relaxed,
+                            GyroAcceleration::Aggressive,
+                        ] {
+                            let label = match option {
+                                GyroAcceleration::Off => "Off",
+                                GyroAcceleration::Linear => "Linear",
+                                GyroAcceleration::Relaxed => "Relaxed",
+                                GyroAcceleration::Aggressive => "Aggressive",
+                            };
+                            if ds_pill_button(ui, &c, label, cfg.acceleration == option).clicked() {
+                                cfg.acceleration = option;
+                                changed = true;
+                            }
+                            ui.add_space(6.0);
+                        }
+                    });
+                }
+
+                if cfg.output.is_stick() {
+                    ds_row(ui, |ui| {
+                        ds_label(ui, "Max Rate");
+                        if ds_slider(ui, &c, &mut cfg.stick_max_rate, 60.0..=1440.0).changed() {
+                            changed = true;
+                        }
+                        ds_value_text(ui, &format!("{}°/s", cfg.stick_max_rate.round() as i32));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_space(ROW_PAD_X);
+                        ui.label(
+                            RichText::new("Angular rate that reaches full stick deflection.")
+                                .size(12.0)
+                                .italics()
+                                .color(c.text_dim()),
+                        );
+                    });
+
+                    ds_row(ui, |ui| {
+                        ds_label(ui, "Stick Sensitivity");
+                        if ds_slider(ui, &c, &mut cfg.stick_sensitivity, 0.1..=10.0).changed() {
+                            changed = true;
+                        }
+                        ds_value_text(ui, &format!("{:.2}x", cfg.stick_sensitivity));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_space(ROW_PAD_X);
+                        ui.label(
+                            RichText::new("Scales angular rate before the Max Rate mapping.")
+                                .size(12.0)
+                                .italics()
+                                .color(c.text_dim()),
+                        );
+                    });
+
+                    ds_row(ui, |ui| {
+                        ds_label(ui, "Stick Deadzone");
+                        if ds_slider(ui, &c, &mut cfg.stick_deadzone, 0.0..=0.95).changed() {
+                            changed = true;
+                        }
+                        ds_value_text(
+                            ui,
+                            &format!("{}%", (cfg.stick_deadzone * 100.0).round() as i32),
+                        );
+                    });
+
+                    ds_row(ui, |ui| {
+                        ds_label(ui, "Stick Curve");
+                        for option in [
+                            GyroStickCurve::Linear,
+                            GyroStickCurve::Relaxed,
+                            GyroStickCurve::Aggressive,
+                            GyroStickCurve::Exponential,
+                        ] {
+                            let active = cfg.stick_curve == option;
+                            if ds_pill_button(ui, &c, option.label(), active).clicked() {
+                                cfg.stick_curve = option;
+                                changed = true;
+                            }
+                            ui.add_space(6.0);
+                        }
+                    });
+                }
 
                 ds_row(ui, |ui| {
                     ds_label(ui, "Gyro Speed Deadzone");
@@ -744,13 +858,15 @@ impl DS4UApp {
                     ds_value_text(ui, &format!("{:.2}°/s", cfg.speed_deadzone));
                 });
 
-                ds_row(ui, |ui| {
-                    ds_label(ui, "Gyro Precision Speed");
-                    if ds_slider(ui, &c, &mut cfg.precision_speed, 0.0..=50.0).changed() {
-                        changed = true;
-                    }
-                    ds_value_text(ui, &format!("{:.2}°/s", cfg.precision_speed));
-                });
+                if cfg.output == GyroOutputMode::Mouse {
+                    ds_row(ui, |ui| {
+                        ds_label(ui, "Gyro Precision Speed");
+                        if ds_slider(ui, &c, &mut cfg.precision_speed, 0.0..=50.0).changed() {
+                            changed = true;
+                        }
+                        ds_value_text(ui, &format!("{:.2}°/s", cfg.precision_speed));
+                    });
+                }
 
                 ds_row(ui, |ui| {
                     ds_label(ui, "Smoothing");
@@ -823,28 +939,6 @@ impl DS4UApp {
                     let speed = (dps[0] * dps[0] + dps[1] * dps[1]).sqrt();
                     let yaw = -dps[1];
                     let pitch = -dps[0];
-                    let (h, v) = cfg.mixer_factors();
-                    let accel = cfg.acceleration_multiplier(speed);
-                    let precision = cfg.precision_multiplier(speed);
-                    let scale = (cfg.dots_per_360 / 360.0) * cfg.sensitivity;
-                    let (out_x, out_y) = if speed < cfg.speed_deadzone {
-                        (0.0, 0.0)
-                    } else {
-                        (
-                            yaw * scale * accel * precision * h,
-                            pitch * scale * accel * precision * v,
-                        )
-                    };
-                    let (out_x, out_y) = if cfg.invert_x {
-                        (-out_x, out_y)
-                    } else {
-                        (out_x, out_y)
-                    };
-                    let (out_x, out_y) = if cfg.invert_y {
-                        (out_x, -out_y)
-                    } else {
-                        (out_x, out_y)
-                    };
 
                     ui.horizontal(|ui| {
                         ui.add_space(ROW_PAD_X);
@@ -858,18 +952,78 @@ impl DS4UApp {
                             .color(c.text_dim()),
                         );
                     });
-                    ui.horizontal(|ui| {
-                        ui.add_space(ROW_PAD_X);
-                        ui.label(
-                            RichText::new(format!(
-                                "speed {:.1} °/s → x {out_x:+.0}, y {out_y:+.0} counts/s",
-                                speed
-                            ))
-                            .size(13.0)
-                            .monospace()
-                            .color(c.text_dim()),
-                        );
-                    });
+
+                    if cfg.output == GyroOutputMode::Mouse {
+                        let (h, v) = cfg.mixer_factors();
+                        let accel = cfg.acceleration_multiplier(speed);
+                        let precision = cfg.precision_multiplier(speed);
+                        let scale = (cfg.dots_per_360 / 360.0) * cfg.sensitivity;
+                        let (out_x, out_y) = if speed < cfg.speed_deadzone {
+                            (0.0, 0.0)
+                        } else {
+                            (
+                                yaw * scale * accel * precision * h,
+                                pitch * scale * accel * precision * v,
+                            )
+                        };
+                        let (out_x, out_y) = if cfg.invert_x {
+                            (-out_x, out_y)
+                        } else {
+                            (out_x, out_y)
+                        };
+                        let (out_x, out_y) = if cfg.invert_y {
+                            (out_x, -out_y)
+                        } else {
+                            (out_x, out_y)
+                        };
+
+                        ui.horizontal(|ui| {
+                            ui.add_space(ROW_PAD_X);
+                            ui.label(
+                                RichText::new(format!(
+                                    "speed {:.1} °/s → x {out_x:+.0}, y {out_y:+.0} counts/s",
+                                    speed
+                                ))
+                                .size(13.0)
+                                .monospace()
+                                .color(c.text_dim()),
+                            );
+                        });
+                    } else {
+                        let deflection = if speed < cfg.speed_deadzone {
+                            [0.0, 0.0]
+                        } else {
+                            cfg.stick_deflection(yaw, pitch)
+                        };
+                        let u8_x = (128.0 + deflection[0] * 128.0).round().clamp(0.0, 255.0) as i32;
+                        let u8_y = (128.0 + deflection[1] * 128.0).round().clamp(0.0, 255.0) as i32;
+
+                        ui.horizontal(|ui| {
+                            ui.add_space(ROW_PAD_X);
+                            ui.label(
+                                RichText::new(format!(
+                                    "speed {:.1} °/s → x {:+.2}, y {:+.2}",
+                                    speed, deflection[0], deflection[1]
+                                ))
+                                .size(13.0)
+                                .monospace()
+                                .color(c.text_dim()),
+                            );
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add_space(ROW_PAD_X);
+                            ui.label(
+                                RichText::new(format!(
+                                    "stick u8 {u8_x} / {u8_y}   axis {} / {}",
+                                    (u8_x - 128) * 256,
+                                    (u8_y - 128) * 256
+                                ))
+                                .size(13.0)
+                                .monospace()
+                                .color(c.text_dim()),
+                            );
+                        });
+                    }
                 } else {
                     ui.horizontal(|ui| {
                         ui.add_space(ROW_PAD_X);

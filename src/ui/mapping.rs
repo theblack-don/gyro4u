@@ -985,8 +985,17 @@ impl DS4UApp {
         }
     }
 
+    fn clear_digital_dirs(map: &mut HashMap<Button, Vec<BindingSlot>>, dirs: &[Button]) {
+        for dir in dirs {
+            map.remove(dir);
+        }
+    }
+
     fn control_summary(&self, btn: Button) -> String {
-        let base = Self::binding_summary(self.remap.bindings.get(&btn).map(Vec::as_slice));
+        let kind = self.controller_kind.unwrap_or(ControllerKind::DualSense);
+        let abxy = self.abxy_layout();
+        let base =
+            Self::binding_summary(self.remap.bindings.get(&btn).map(Vec::as_slice), kind, abxy);
         let Some(index) = self.remap.selected_layer else {
             return base;
         };
@@ -994,7 +1003,7 @@ impl DS4UApp {
             return base;
         };
         match layer.bindings.get(&btn) {
-            Some(list) => Self::binding_summary(Some(list)),
+            Some(list) => Self::binding_summary(Some(list), kind, abxy),
             None => format!("Fallback: {base}"),
         }
     }
@@ -1023,6 +1032,8 @@ impl DS4UApp {
         let side = ui.available_width().min(760.0).clamp(320.0, 620.0);
         let stick_cfg = self.stick_config();
         let stick_mouse_enabled = self.sticks.stick_mouse.enabled;
+        let kind = self.controller_kind.unwrap_or(ControllerKind::DualSense);
+        let abxy = self.abxy_layout();
         let controller = self.input.controller_state;
         let pressed: Vec<Button> = controller
             .map(|s| {
@@ -1157,13 +1168,16 @@ impl DS4UApp {
                             *btn,
                             touchpad_allowed,
                         ) {
-                            None => push_unique(&mut outputs, btn.label().to_string()),
+                            None => push_unique(
+                                &mut outputs,
+                                btn.device_label_with_layout(kind, abxy).to_string(),
+                            ),
                             Some(list) => {
                                 if *btn == Button::Touchpad && !touchpad_allowed {
                                     continue;
                                 }
                                 for slot in list {
-                                    push_unique(&mut outputs, slot_label(slot));
+                                    push_unique(&mut outputs, slot_label(slot, kind, abxy));
                                 }
                             }
                         }
@@ -1172,7 +1186,7 @@ impl DS4UApp {
 
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(format!("Physical: {}", label_list(&pressed)))
+                        RichText::new(format!("Physical: {}", label_list(&pressed, kind, abxy)))
                             .size(12.0)
                             .color(c.text_dim()),
                     );
@@ -1212,6 +1226,7 @@ impl DS4UApp {
         let width = ui.available_width().min(760.0).clamp(320.0, 760.0);
         let controller = self.input.controller_state;
         let kind = ControllerKind::SteamController;
+        let abxy = self.abxy_layout();
         let pressed: Vec<Button> = controller
             .map(|s| {
                 ALL_BUTTONS
@@ -1378,7 +1393,7 @@ impl DS4UApp {
 
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("Physical: {}", label_list(&pressed)))
+                    RichText::new(format!("Physical: {}", label_list(&pressed, kind, abxy)))
                         .size(12.0)
                         .color(c.text_dim()),
                 );
@@ -1442,9 +1457,12 @@ impl DS4UApp {
 
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("Physical: {}", label_list(&pressed)))
-                        .size(12.0)
-                        .color(c.text_dim()),
+                    RichText::new(format!(
+                        "Physical: {}",
+                        label_list(&pressed, ControllerKind::EightBitDoPro3, abxy)
+                    ))
+                    .size(12.0)
+                    .color(c.text_dim()),
                 );
             });
         });
@@ -1453,6 +1471,7 @@ impl DS4UApp {
     fn render_nintendo_mapping_diagram(&mut self, ui: &mut Ui, c: &ThemeColors) {
         let width = ui.available_width().min(760.0).clamp(320.0, 760.0);
         let kind = ControllerKind::SwitchPro;
+        let abxy = self.abxy_layout();
         let controller = self.input.controller_state;
         let pressed: Vec<Button> = controller
             .map(|s| {
@@ -1502,7 +1521,7 @@ impl DS4UApp {
 
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("Physical: {}", label_list(&pressed)))
+                    RichText::new(format!("Physical: {}", label_list(&pressed, kind, abxy)))
                         .size(12.0)
                         .color(c.text_dim()),
                 );
@@ -1513,6 +1532,7 @@ impl DS4UApp {
     fn render_gamesir_mapping_diagram(&mut self, ui: &mut Ui, c: &ThemeColors) {
         let width = ui.available_width().min(760.0).clamp(320.0, 760.0);
         let kind = ControllerKind::GameSirTarantulaPro;
+        let abxy = self.abxy_layout();
         let controller = self.input.controller_state;
         let pressed: Vec<Button> = controller
             .map(|s| {
@@ -1562,7 +1582,7 @@ impl DS4UApp {
 
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("Physical: {}", label_list(&pressed)))
+                    RichText::new(format!("Physical: {}", label_list(&pressed, kind, abxy)))
                         .size(12.0)
                         .color(c.text_dim()),
                 );
@@ -1578,6 +1598,7 @@ impl DS4UApp {
 
         let width = ui.available_width().min(760.0).clamp(320.0, 760.0);
         let kind = ControllerKind::FlydigiApex5;
+        let abxy = self.abxy_layout();
         let controller = self.input.controller_state;
         let pressed: Vec<Button> = controller
             .map(|s| {
@@ -1627,7 +1648,7 @@ impl DS4UApp {
 
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("Physical: {}", label_list(&pressed)))
+                    RichText::new(format!("Physical: {}", label_list(&pressed, kind, abxy)))
                         .size(12.0)
                         .color(c.text_dim()),
                 );
@@ -1637,6 +1658,7 @@ impl DS4UApp {
 
     fn render_vader5_mapping_diagram(&mut self, ui: &mut Ui, c: &ThemeColors) {
         let width = ui.available_width().min(760.0).clamp(320.0, 760.0);
+        let abxy = self.abxy_layout();
         let controller = self.input.controller_state;
         let pressed: Vec<Button> = controller
             .map(|s| {
@@ -1686,9 +1708,12 @@ impl DS4UApp {
 
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(format!("Physical: {}", label_list(&pressed)))
-                        .size(12.0)
-                        .color(c.text_dim()),
+                    RichText::new(format!(
+                        "Physical: {}",
+                        label_list(&pressed, ControllerKind::FlydigiVader5Pro, abxy)
+                    ))
+                    .size(12.0)
+                    .color(c.text_dim()),
                 );
             });
         });
@@ -1746,14 +1771,39 @@ impl DS4UApp {
                 changed = true;
             }
             ui.add_space(6.0);
-            if ds_pill_button(ui, c, "Clear", false).clicked() {
+            if ds_pill_button(ui, c, "Analog", false)
+                .on_hover_text("Clear digital directions and keep the analog stick output")
+                .clicked()
+            {
                 if let Some(map) = self.selected_bindings_mut() {
-                    for dir in dirs {
-                        map.remove(dir);
-                    }
+                    Self::clear_digital_dirs(map, dirs);
+                }
+                if left {
+                    self.sticks.digital_left_analog = true;
+                } else {
+                    self.sticks.digital_right_analog = true;
                 }
                 changed = true;
             }
+            ui.add_space(6.0);
+            if ds_pill_button(ui, c, "Clear", false).clicked() {
+                if let Some(map) = self.selected_bindings_mut() {
+                    Self::clear_digital_dirs(map, dirs);
+                }
+                changed = true;
+            }
+        });
+
+        ui.horizontal(|ui| {
+            ui.add_space(ROW_PAD_X);
+            ui.label(
+                RichText::new(
+                    "Analog output stays active unless a direction is bound; the toggle keeps it alongside digital bindings.",
+                )
+                .size(12.0)
+                .italics()
+                .color(c.text_dim()),
+            );
         });
 
         ds_row(ui, |ui| {
@@ -1770,7 +1820,8 @@ impl DS4UApp {
         });
 
         ds_row(ui, |ui| {
-            ds_label(ui, "Keep analog output");
+            // Two lines to fit the fixed label column.
+            ds_label(ui, "Keep analog with\ndigital output");
             let analog = if left {
                 &mut self.sticks.digital_left_analog
             } else {
@@ -1809,12 +1860,15 @@ impl DS4UApp {
             .selected_bindings()
             .and_then(|map| map.get(&selected))
             .cloned();
-        let base_summary =
-            Self::binding_summary(self.remap.bindings.get(&selected).map(Vec::as_slice));
+        let base_summary = Self::binding_summary(
+            self.remap.bindings.get(&selected).map(Vec::as_slice),
+            controller_kind,
+            abxy,
+        );
         let summary = if in_layer && current.is_none() {
             format!("Fall back to base: {base_summary}")
         } else {
-            Self::binding_summary(current.as_deref())
+            Self::binding_summary(current.as_deref(), controller_kind, abxy)
         };
 
         ds_row(ui, |ui| {
@@ -2223,8 +2277,11 @@ impl DS4UApp {
                     });
                 ui.add_space(6.0);
                 ui.add(
-                    egui::Label::new(RichText::new(binding_label(&slot.binding)).size(17.0))
-                        .truncate(),
+                    egui::Label::new(
+                        RichText::new(binding_label(&slot.binding, controller_kind, abxy))
+                            .size(17.0),
+                    )
+                    .truncate(),
                 );
                 ui.add_space(6.0);
                 if ds_pill_button(ui, c, "Remove", false).clicked() {
@@ -2443,14 +2500,18 @@ impl DS4UApp {
         changed
     }
 
-    fn binding_summary(slots: Option<&[BindingSlot]>) -> String {
+    fn binding_summary(
+        slots: Option<&[BindingSlot]>,
+        kind: ControllerKind,
+        abxy: AbxyLayout,
+    ) -> String {
         match slots {
             None => "Identity".to_string(),
             Some([]) => "Disabled".to_string(),
             Some(list) => {
                 let mut labels: Vec<String> = Vec::new();
                 for slot in list {
-                    push_unique(&mut labels, slot_label(slot));
+                    push_unique(&mut labels, slot_label(slot, kind, abxy));
                 }
                 labels.join(" + ")
             }
@@ -2458,17 +2519,17 @@ impl DS4UApp {
     }
 }
 
-fn slot_label(slot: &BindingSlot) -> String {
+fn slot_label(slot: &BindingSlot, kind: ControllerKind, abxy: AbxyLayout) -> String {
     format!(
         "{} → {}",
         press_short(slot.press),
-        binding_label(&slot.binding)
+        binding_label(&slot.binding, kind, abxy)
     )
 }
 
-fn binding_label(binding: &Binding) -> String {
+fn binding_label(binding: &Binding, kind: ControllerKind, abxy: AbxyLayout) -> String {
     match binding {
-        Binding::Gamepad(btn) => btn.label().to_string(),
+        Binding::Gamepad(btn) => btn.device_label_with_layout(kind, abxy).to_string(),
         Binding::Key(key) => format!("Key {}", key.label()),
         Binding::Mouse(button) => format!("Mouse {}", button.label()),
         Binding::Wheel(dir) => format!("Wheel {}", dir.label()),
@@ -2491,13 +2552,13 @@ fn join_labels(labels: &[String]) -> String {
     }
 }
 
-fn label_list(buttons: &[Button]) -> String {
+fn label_list(buttons: &[Button], kind: ControllerKind, abxy: AbxyLayout) -> String {
     if buttons.is_empty() {
         "—".to_string()
     } else {
         buttons
             .iter()
-            .map(|b| b.label())
+            .map(|b| b.device_label_with_layout(kind, abxy))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -2507,6 +2568,26 @@ fn label_list(buttons: &[Button]) -> String {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn clear_digital_dirs_removes_only_that_sticks_directions() {
+        let slot = || vec![BindingSlot::from(Binding::Key(Key::new("F").unwrap()))];
+        let mut map: HashMap<Button, Vec<BindingSlot>> = HashMap::new();
+        for dir in STICK_DIRS {
+            map.insert(dir, slot());
+        }
+        map.insert(Button::Cross, slot());
+
+        DS4UApp::clear_digital_dirs(&mut map, &STICK_DIRS[0..4]);
+
+        for dir in &STICK_DIRS[0..4] {
+            assert!(!map.contains_key(dir), "{dir:?} should be cleared");
+        }
+        for dir in &STICK_DIRS[4..8] {
+            assert!(map.contains_key(dir), "{dir:?} should be untouched");
+        }
+        assert!(map.contains_key(&Button::Cross));
+    }
 
     #[test]
     fn nintendo_groups_cover_every_target_exactly_once() {
@@ -2664,5 +2745,71 @@ mod tests {
             ));
         }
         assert!(!TOUCHPAD_GESTURE_BUTTONS.is_empty());
+    }
+
+    #[test]
+    fn steam_binding_labels_use_face_button_names() {
+        let kind = ControllerKind::SteamController;
+        let abxy = AbxyLayout::Xbox;
+        for (button, expected) in [
+            (Button::Cross, "A"),
+            (Button::Circle, "B"),
+            (Button::Square, "X"),
+            (Button::Triangle, "Y"),
+        ] {
+            assert_eq!(
+                binding_label(&Binding::Gamepad(button), kind, abxy),
+                expected,
+                "{button:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn nintendo_binding_labels_use_face_button_names() {
+        let kind = ControllerKind::SwitchPro;
+        let abxy = AbxyLayout::Xbox;
+        for (button, expected) in [
+            (Button::Cross, "B"),
+            (Button::Circle, "A"),
+            (Button::Square, "Y"),
+            (Button::Triangle, "X"),
+        ] {
+            assert_eq!(
+                binding_label(&Binding::Gamepad(button), kind, abxy),
+                expected,
+                "{button:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn eightbitdo_binding_labels_respect_abxy_layout() {
+        let kind = ControllerKind::EightBitDoPro3;
+        for (layout, triangle, cross) in
+            [(AbxyLayout::Xbox, "Y", "A"), (AbxyLayout::Switch, "X", "B")]
+        {
+            assert_eq!(
+                binding_label(&Binding::Gamepad(Button::Triangle), kind, layout),
+                triangle,
+                "{layout:?}"
+            );
+            assert_eq!(
+                binding_label(&Binding::Gamepad(Button::Cross), kind, layout),
+                cross,
+                "{layout:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn slot_and_summary_labels_use_device_face_button_names() {
+        let kind = ControllerKind::SteamController;
+        let abxy = AbxyLayout::Xbox;
+        let slot: BindingSlot = Binding::Gamepad(Button::Triangle).into();
+        assert_eq!(slot_label(&slot, kind, abxy), "Regular → Y");
+        let summary = DS4UApp::binding_summary(Some(std::slice::from_ref(&slot)), kind, abxy);
+        assert_eq!(summary, "Regular → Y");
+        assert!(!summary.contains("Triangle"));
     }
 }

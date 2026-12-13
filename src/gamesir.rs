@@ -12,7 +12,8 @@
 //! during the roughly 0.5 s connect calibration; the startup estimate is
 //! provisional and is updated whenever a stable window becomes available.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -20,6 +21,10 @@ use hidapi::{DeviceInfo as HidDeviceInfo, HidApi, HidDevice};
 
 use crate::{
     common::{BatteryInfo, LightbarEffect},
+    gamesir_config::{
+        self, GameSirConfigSnapshot, GameSirKeyMapping, GameSirMotionCurve, GameSirMotionMapping,
+        GameSirWriteOutcome, GameSirWritePlan,
+    },
     inputs::{
         BTN_CIRCLE, BTN_CREATE, BTN_CROSS, BTN_GAMESIR_C1, BTN_GAMESIR_C2, BTN_GAMESIR_C3,
         BTN_GAMESIR_C4, BTN_GAMESIR_L4, BTN_GAMESIR_R4, BTN_GAMESIR_SHARE, BTN_GAMESIR_T1,
@@ -123,6 +128,9 @@ pub enum DecodedReport {
     State(Box<ControllerState>),
     Ack { object: u8, op: u8, status: u8 },
     Info(DeviceInfo),
+    ConfigKeyMapping { source: u8, payload: [u8; 16] },
+    ConfigMotionMapping { payload: [u8; 11] },
+    ConfigMotionCurve { payload: [u8; 19] },
     Ignored,
     Malformed,
 }
@@ -525,6 +533,38 @@ pub fn decode_report(data: &[u8], timestamp: u32) -> DecodedReport {
             Some(info) => DecodedReport::Info(info),
             None => DecodedReport::Malformed,
         },
+        (gamesir_config::KEY_MAPPING_OBJECT, gamesir_config::KEY_MAPPING_OP_GET) => {
+            match gamesir_config::parse_key_mapping_reply(data) {
+                Some((source, payload)) => DecodedReport::ConfigKeyMapping { source, payload },
+                None => DecodedReport::Malformed,
+            }
+        }
+        (gamesir_config::MOTION_MAPPING_OBJECT, gamesir_config::MOTION_MAPPING_OP_GET) => {
+            match gamesir_config::parse_motion_mapping_reply(data) {
+                Some(payload) => DecodedReport::ConfigMotionMapping { payload },
+                None => DecodedReport::Malformed,
+            }
+        }
+        (gamesir_config::MOTION_MAPPING_OBJECT, gamesir_config::MOTION_CURVE_OP_GET) => {
+            match gamesir_config::parse_motion_curve_reply(data) {
+                Some(payload) => DecodedReport::ConfigMotionCurve { payload },
+                None => DecodedReport::Malformed,
+            }
+        }
+        (gamesir_config::KEY_MAPPING_OBJECT, gamesir_config::KEY_MAPPING_OP_SET)
+        | (gamesir_config::MOTION_MAPPING_OBJECT, gamesir_config::MOTION_MAPPING_OP_SET)
+        | (gamesir_config::MOTION_MAPPING_OBJECT, gamesir_config::MOTION_CURVE_OP_SET)
+        | (gamesir_config::SAVE_CONFIG_OBJECT, gamesir_config::SAVE_CONFIG_OP) => {
+            if data.len() < GAMESIR_ACK_LEN {
+                DecodedReport::Malformed
+            } else {
+                DecodedReport::Ack {
+                    object: data[2],
+                    op: data[3],
+                    status: data[4],
+                }
+            }
+        }
         _ => DecodedReport::Ignored,
     }
 }
@@ -789,7 +829,12 @@ impl GameSirTarantulaPro {
                 self.last_battery_refresh = Some(Instant::now());
                 None
             }
-            DecodedReport::Ack { .. } | DecodedReport::Ignored | DecodedReport::Malformed => None,
+            DecodedReport::Ack { .. }
+            | DecodedReport::ConfigKeyMapping { .. }
+            | DecodedReport::ConfigMotionMapping { .. }
+            | DecodedReport::ConfigMotionCurve { .. }
+            | DecodedReport::Ignored
+            | DecodedReport::Malformed => None,
         }
     }
 
@@ -816,6 +861,357 @@ impl GameSirTarantulaPro {
             self.last_battery_refresh = Some(Instant::now());
             let _ = self.write_report(&get_info_report());
         }
+    }
+
+    fn config_gap(&self) {
+        thread::sleep(gamesir_config::CONFIG_COMMAND_GAP);
+    }
+
+    /// Read frames until the matcher accepts one, observing state frames on the
+    /// way. `Ok(None)` means the timeout expired.
+    fn wait_config_reply<T>(
+        &mut self,
+        mut matcher: impl FnMut(&DecodedReport) -> Option<T>,
+    ) -> Result<Option<T>> {
+        let deadline = Instant::now() + gamesir_config::CONFIG_REPLY_TIMEOUT;
+        let mut buf = [0u8; INPUT_REPORT_LEN];
+        while Instant::now() < deadline {
+            let n = self.read_report(20, &mut buf)?;
+            if n == 0 {
+                continue;
+            }
+            let _ = self.observe(&buf[..n]);
+            let decoded = decode_report(&buf[..n], 0);
+            if let Some(value) = matcher(&decoded) {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
+    }
+
+    fn wait_config_ack(&mut self, object: u8, op: u8, name: &str) -> Result<Option<()>> {
+        let status = self.wait_config_reply(|decoded| match decoded {
+            DecodedReport::Ack {
+                object: reply_object,
+                op: reply_op,
+                status,
+            } if *reply_object == object && *reply_op == op => Some(*status),
+            _ => None,
+        })?;
+        match status {
+            Some(status) if status != 0 => {
+                bail!("GameSir Tarantula Pro rejected {name} (status {status})")
+            }
+            Some(_) => Ok(Some(())),
+            None => Ok(None),
+        }
+    }
+
+    /// Wait for a key mapping reply, buffering replies for other sources.
+    fn wait_key_mapping_reply(
+        &mut self,
+        expected: u8,
+        buffered: &mut HashMap<u8, GameSirKeyMapping>,
+    ) -> Result<Option<()>> {
+        self.wait_config_reply(|decoded| {
+            let DecodedReport::ConfigKeyMapping { source, payload } = decoded else {
+                return None;
+            };
+            buffered.insert(*source, GameSirKeyMapping { payload: *payload });
+            (*source == expected).then_some(())
+        })
+    }
+
+    fn request_key_mapping(
+        &mut self,
+        extra: gamesir_config::GameSirExtra,
+        buffered: &mut HashMap<u8, GameSirKeyMapping>,
+    ) -> Result<()> {
+        let source = extra.source_id();
+        if buffered.contains_key(&source) {
+            return Ok(());
+        }
+        for attempt in 0..2 {
+            self.write_report(&gamesir_config::get_key_mapping_report(source))
+                .context("Failed to request GameSir onboard key mapping")?;
+            self.config_gap();
+            if self.wait_key_mapping_reply(source, buffered)?.is_some() {
+                return Ok(());
+            }
+            if attempt == 0 {
+                continue;
+            }
+        }
+        bail!("Timed out reading the {} onboard mapping", extra.label())
+    }
+
+    fn wait_motion_mapping_reply(&mut self) -> Result<Option<[u8; 11]>> {
+        self.wait_config_reply(|decoded| match decoded {
+            DecodedReport::ConfigMotionMapping { payload } => Some(*payload),
+            _ => None,
+        })
+    }
+
+    fn request_motion_mapping(&mut self) -> Result<[u8; 11]> {
+        for attempt in 0..2 {
+            self.write_report(&gamesir_config::get_motion_mapping_report())
+                .context("Failed to request GameSir onboard gyro mapping")?;
+            self.config_gap();
+            if let Some(payload) = self.wait_motion_mapping_reply()? {
+                return Ok(payload);
+            }
+            if attempt == 0 {
+                continue;
+            }
+        }
+        bail!("Timed out reading the GameSir onboard gyro mapping")
+    }
+
+    fn wait_motion_curve_reply(&mut self) -> Result<Option<[u8; 19]>> {
+        self.wait_config_reply(|decoded| match decoded {
+            DecodedReport::ConfigMotionCurve { payload } => Some(*payload),
+            _ => None,
+        })
+    }
+
+    fn request_motion_curve(&mut self) -> Result<[u8; 19]> {
+        for attempt in 0..2 {
+            self.write_report(&gamesir_config::get_motion_curve_report())
+                .context("Failed to request GameSir onboard gyro curve")?;
+            self.config_gap();
+            if let Some(payload) = self.wait_motion_curve_reply()? {
+                return Ok(payload);
+            }
+            if attempt == 0 {
+                continue;
+            }
+        }
+        bail!("Timed out reading the GameSir onboard gyro curve")
+    }
+
+    fn set_key_mapping_with_retry(&mut self, mapping: &GameSirKeyMapping) -> Result<()> {
+        for attempt in 0..2 {
+            self.write_report(&gamesir_config::set_key_mapping_report(&mapping.payload))
+                .context("Failed to send GameSir onboard key mapping")?;
+            self.config_gap();
+            match self.wait_config_ack(
+                gamesir_config::KEY_MAPPING_OBJECT,
+                gamesir_config::KEY_MAPPING_OP_SET,
+                "SetKeyMapping",
+            )? {
+                Some(()) => return Ok(()),
+                None if attempt == 0 => continue,
+                None => bail!("Timed out waiting for the SetKeyMapping ACK"),
+            }
+        }
+        unreachable!()
+    }
+
+    fn set_motion_mapping_with_retry(&mut self, mapping: &GameSirMotionMapping) -> Result<()> {
+        for attempt in 0..2 {
+            self.write_report(&gamesir_config::set_motion_mapping_report(&mapping.payload))
+                .context("Failed to send GameSir onboard gyro mapping")?;
+            self.config_gap();
+            match self.wait_config_ack(
+                gamesir_config::MOTION_MAPPING_OBJECT,
+                gamesir_config::MOTION_MAPPING_OP_SET,
+                "SetMotionSenseMapping",
+            )? {
+                Some(()) => return Ok(()),
+                None if attempt == 0 => continue,
+                None => bail!("Timed out waiting for the SetMotionSenseMapping ACK"),
+            }
+        }
+        unreachable!()
+    }
+
+    fn set_motion_curve_with_retry(&mut self, curve: &GameSirMotionCurve) -> Result<()> {
+        for attempt in 0..2 {
+            self.write_report(&gamesir_config::set_motion_curve_report(&curve.payload))
+                .context("Failed to send GameSir onboard gyro curve")?;
+            self.config_gap();
+            match self.wait_config_ack(
+                gamesir_config::MOTION_MAPPING_OBJECT,
+                gamesir_config::MOTION_CURVE_OP_SET,
+                "SetMotionSenseCurve",
+            )? {
+                Some(()) => return Ok(()),
+                None if attempt == 0 => continue,
+                None => bail!("Timed out waiting for the SetMotionSenseCurve ACK"),
+            }
+        }
+        unreachable!()
+    }
+
+    fn save_config_page(&mut self) -> Result<()> {
+        for attempt in 0..2 {
+            self.write_report(&gamesir_config::save_config_page_report())
+                .context("Failed to send SaveConfigPage")?;
+            self.config_gap();
+            match self.wait_config_ack(
+                gamesir_config::SAVE_CONFIG_OBJECT,
+                gamesir_config::SAVE_CONFIG_OP,
+                "SaveConfigPage",
+            )? {
+                Some(()) => return Ok(()),
+                None if attempt == 0 => continue,
+                None => bail!("Timed out waiting for the SaveConfigPage ACK"),
+            }
+        }
+        unreachable!()
+    }
+
+    fn rollback_onboard(
+        &mut self,
+        before: &GameSirConfigSnapshot,
+        sources: &[u8],
+        motion_written: bool,
+        curve_written: bool,
+    ) {
+        for source in sources {
+            if let Some(mapping) = before.mapping_for_source_id(*source) {
+                let payload = mapping.raw_restore_payload();
+                let _ = self.set_key_mapping_with_retry(&GameSirKeyMapping { payload });
+                self.config_gap();
+            }
+        }
+        if curve_written && let Some(curve) = before.motion_curve {
+            let _ = self.set_motion_curve_with_retry(&curve);
+            self.config_gap();
+        }
+        if motion_written {
+            let _ = self.set_motion_mapping_with_retry(&before.motion);
+        }
+    }
+
+    pub fn read_onboard_config(&mut self) -> Result<GameSirConfigSnapshot> {
+        let info = self
+            .read_get_info()
+            .context("Cannot read GameSir Tarantula Pro firmware for the onboard configuration")?;
+        self.config_gap();
+
+        let mut buffered = HashMap::new();
+        for extra in gamesir_config::GameSirExtra::ALL {
+            self.request_key_mapping(extra, &mut buffered)?;
+        }
+        let motion = self.request_motion_mapping()?;
+        let motion_curve = self.request_motion_curve().with_context(|| {
+            format!(
+                "Cannot read the GameSir onboard gyro curve on firmware {}",
+                gamesir_config::firmware_label(info.firmware)
+            )
+        })?;
+        let key_mappings = gamesir_config::GameSirExtra::ALL
+            .iter()
+            .map(|extra| {
+                buffered.remove(&extra.source_id()).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "Missing the {} onboard mapping from the controller",
+                        extra.label()
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        Ok(GameSirConfigSnapshot {
+            version: gamesir_config::BACKUP_VERSION,
+            firmware: info.firmware,
+            captured_at: gamesir_config::now_unix(),
+            page: 0,
+            key_mappings,
+            motion: GameSirMotionMapping { payload: motion },
+            motion_curve: Some(GameSirMotionCurve {
+                payload: motion_curve,
+            }),
+        })
+    }
+
+    pub fn write_onboard_config(
+        &mut self,
+        plan: &GameSirWritePlan,
+        before: &GameSirConfigSnapshot,
+    ) -> Result<GameSirWriteOutcome> {
+        if let Err(message) = gamesir_config::write_firmware_gate(before.firmware) {
+            bail!("{message}");
+        }
+        let plan = plan.without_unchanged(before);
+        if plan.is_empty() {
+            return Ok(GameSirWriteOutcome {
+                written_sources: Vec::new(),
+                motion_written: false,
+                curve_written: false,
+                mismatches: Vec::new(),
+                skipped: plan.skipped.clone(),
+                read_back: before.clone(),
+            });
+        }
+
+        let mut written_sources = Vec::new();
+        let mut motion_written = false;
+        let mut curve_written = false;
+        for mapping in &plan.key_mappings {
+            if let Err(error) = self.set_key_mapping_with_retry(mapping) {
+                let mut rollback_sources = written_sources.clone();
+                rollback_sources.push(mapping.source());
+                self.rollback_onboard(before, &rollback_sources, false, false);
+                let label = gamesir_config::GameSirExtra::from_source_id(mapping.source())
+                    .map(gamesir_config::GameSirExtra::label)
+                    .unwrap_or("onboard");
+                bail!(
+                    "Failed to write the {label} onboard mapping: {error}. No save was sent; \
+                     power-cycle the controller to discard unsaved changes."
+                );
+            }
+            written_sources.push(mapping.source());
+        }
+
+        if let Some(curve) = &plan.motion_curve {
+            if let Err(error) = self.set_motion_curve_with_retry(curve) {
+                self.rollback_onboard(before, &written_sources, false, true);
+                bail!(
+                    "Failed to write the onboard gyro curve: {error}. No save was sent; \
+                     power-cycle the controller to discard unsaved changes."
+                );
+            }
+            curve_written = true;
+        }
+
+        if let Some(motion) = &plan.motion {
+            if let Err(error) = self.set_motion_mapping_with_retry(motion) {
+                self.rollback_onboard(before, &written_sources, true, curve_written);
+                bail!(
+                    "Failed to write the onboard gyro mapping: {error}. No save was sent; \
+                     power-cycle the controller to discard unsaved changes."
+                );
+            }
+            motion_written = true;
+        }
+
+        thread::sleep(gamesir_config::CONFIG_SAVE_DELAY);
+        if let Err(error) = self.save_config_page() {
+            bail!(
+                "Saving the onboard configuration failed: {error}. The controller may have \
+                 unsaved changes; power-cycle it."
+            );
+        }
+        thread::sleep(gamesir_config::CONFIG_READBACK_SETTLE);
+
+        let read_back = self.read_onboard_config().context(
+            "The onboard configuration was saved, but reading it back failed. Read the \
+             controller again to verify it.",
+        )?;
+        let mismatches = gamesir_config::semantic_mismatches(&plan, &read_back);
+        Ok(GameSirWriteOutcome {
+            written_sources: written_sources
+                .into_iter()
+                .filter_map(gamesir_config::GameSirExtra::from_source_id)
+                .collect(),
+            motion_written,
+            curve_written,
+            mismatches,
+            skipped: plan.skipped.clone(),
+            read_back,
+        })
     }
 
     pub fn poll_latest_input(&mut self) -> Result<Option<PolledGameSirInput>> {
@@ -1517,6 +1913,71 @@ mod tests {
         );
         assert_eq!(
             decode_report(&state_report()[..26], 0),
+            DecodedReport::Malformed
+        );
+    }
+
+    #[test]
+    fn decodes_onboard_config_replies_and_acks() {
+        let mut key_reply = vec![0x06, 0x13, 0x05, 0x02];
+        let mut payload = [0u8; 16];
+        payload[6] = 41;
+        payload[10] = 2;
+        payload[11] = 2;
+        payload[12] = 3;
+        payload[13] = 0x04;
+        key_reply.extend_from_slice(&payload);
+        assert_eq!(
+            decode_report(&key_reply, 0),
+            DecodedReport::ConfigKeyMapping {
+                source: 41,
+                payload
+            }
+        );
+
+        let mut motion_reply = vec![0x06, 0x0e, 0x04, 0x04];
+        motion_reply.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+        assert_eq!(
+            decode_report(&motion_reply, 0),
+            DecodedReport::ConfigMotionMapping {
+                payload: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+            }
+        );
+
+        let mut curve_reply = vec![0x06, 0x16, 0x04, 0x02];
+        let curve_payload = [
+            0, 0, 0, 0, 0, 0, 50, 0, 0, 30, 30, 50, 50, 70, 70, 100, 100, 0, 100,
+        ];
+        curve_reply.extend_from_slice(&curve_payload);
+        assert_eq!(
+            decode_report(&curve_reply, 0),
+            DecodedReport::ConfigMotionCurve {
+                payload: curve_payload
+            }
+        );
+
+        for ack in [
+            [0x06, 0x04, 0x05, 0x01, 0x00],
+            [0x06, 0x04, 0x04, 0x03, 0x00],
+            [0x06, 0x04, 0x04, 0x01, 0x00],
+            [0x06, 0x04, 0x08, 0x03, 0x00],
+        ] {
+            assert!(matches!(
+                decode_report(&ack, 0),
+                DecodedReport::Ack { status: 0, .. }
+            ));
+        }
+        assert_eq!(
+            decode_report(&[0x06, 0x04, 0x05, 0x01], 0),
+            DecodedReport::Malformed
+        );
+        assert_eq!(decode_report(&key_reply[..19], 0), DecodedReport::Malformed);
+        assert_eq!(
+            decode_report(&motion_reply[..14], 0),
+            DecodedReport::Malformed
+        );
+        assert_eq!(
+            decode_report(&curve_reply[..22], 0),
             DecodedReport::Malformed
         );
     }

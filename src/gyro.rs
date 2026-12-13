@@ -29,6 +29,7 @@ fn clamp_dt(dt: f32) -> f32 {
 pub struct GyroConfig {
     pub enabled: bool,
     pub activation: GyroActivation,
+    pub output: GyroOutputMode,
     pub dots_per_360: f32,
     pub sensitivity: f32,
     pub output_mixer: f32,
@@ -38,6 +39,10 @@ pub struct GyroConfig {
     pub smoothing: f32,
     pub invert_x: bool,
     pub invert_y: bool,
+    pub stick_max_rate: f32,
+    pub stick_sensitivity: f32,
+    pub stick_deadzone: f32,
+    pub stick_curve: GyroStickCurve,
     pub bias_dps: [f32; 3],
 }
 
@@ -46,6 +51,7 @@ impl Default for GyroConfig {
         Self {
             enabled: false,
             activation: GyroActivation::Touchpad,
+            output: GyroOutputMode::Mouse,
             dots_per_360: 6545.0,
             sensitivity: 2.5,
             output_mixer: 0.0,
@@ -55,6 +61,10 @@ impl Default for GyroConfig {
             smoothing: 0.0,
             invert_x: false,
             invert_y: false,
+            stick_max_rate: 360.0,
+            stick_sensitivity: 1.0,
+            stick_deadzone: 0.05,
+            stick_curve: GyroStickCurve::Linear,
             bias_dps: [0.0; 3],
         }
     }
@@ -87,6 +97,75 @@ pub enum GyroAcceleration {
     Linear,
     Relaxed,
     Aggressive,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug, Default)]
+pub enum GyroOutputMode {
+    #[default]
+    Mouse,
+    RightStick,
+    LeftStick,
+}
+
+impl GyroOutputMode {
+    pub fn is_stick(self) -> bool {
+        matches!(self, Self::RightStick | Self::LeftStick)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mouse => "Mouse",
+            Self::RightStick => "Right Stick",
+            Self::LeftStick => "Left Stick",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug, Default)]
+pub enum GyroStickCurve {
+    #[default]
+    Linear,
+    Relaxed,
+    Aggressive,
+    Exponential,
+}
+
+impl GyroStickCurve {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Linear => "Linear",
+            Self::Relaxed => "Relaxed",
+            Self::Aggressive => "Aggressive",
+            Self::Exponential => "Exponential",
+        }
+    }
+
+    fn apply(self, t: f32) -> f32 {
+        match self {
+            Self::Linear => t,
+            Self::Relaxed => t * t,
+            Self::Aggressive => t.sqrt(),
+            Self::Exponential => t * t * t,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GyroOutput {
+    pub mouse: (i32, i32),
+    pub stick: Option<[f32; 2]>,
+}
+
+pub fn apply_stick_deflection(x: &mut u8, y: &mut u8, d: [f32; 2]) {
+    fn offset(value: f32) -> f32 {
+        if value.is_finite() {
+            (value.clamp(-1.0, 1.0) * 128.0).round()
+        } else {
+            0.0
+        }
+    }
+    *x = (*x as f32 + offset(d[0])).clamp(0.0, 255.0) as u8;
+    *y = (*y as f32 + offset(d[1])).clamp(0.0, 255.0) as u8;
 }
 
 impl GyroConfig {
@@ -128,6 +207,40 @@ impl GyroConfig {
     pub fn mixer_factors(&self) -> (f32, f32) {
         let mixer = self.output_mixer.clamp(-1.0, 1.0);
         (1.0 - mixer.max(0.0), 1.0 - (-mixer).max(0.0))
+    }
+
+    pub fn stick_deflection(&self, yaw: f32, pitch: f32) -> [f32; 2] {
+        let speed = (yaw * yaw + pitch * pitch).sqrt();
+        if !speed.is_finite() || speed <= f32::EPSILON {
+            return [0.0, 0.0];
+        }
+
+        let max_rate = if self.stick_max_rate.is_finite() {
+            self.stick_max_rate.max(1.0)
+        } else {
+            360.0
+        };
+        let sensitivity = if self.stick_sensitivity.is_finite() {
+            self.stick_sensitivity.clamp(0.1, 10.0)
+        } else {
+            1.0
+        };
+        let t = (speed * sensitivity / max_rate).clamp(0.0, 1.0);
+        let deadzone = self.stick_deadzone.clamp(0.0, 0.95);
+        if t <= deadzone {
+            return [0.0, 0.0];
+        }
+
+        let scaled = ((t - deadzone) / (1.0 - deadzone)).clamp(0.0, 1.0);
+        let magnitude = self.stick_curve.apply(scaled);
+        let dir_x = yaw / speed;
+        let dir_y = pitch / speed;
+        let invert_x = if self.invert_x { -1.0 } else { 1.0 };
+        let invert_y = if self.invert_y { -1.0 } else { 1.0 };
+        [
+            (dir_x * magnitude * invert_x).clamp(-1.0, 1.0),
+            (dir_y * magnitude * invert_y).clamp(-1.0, 1.0),
+        ]
     }
 }
 
@@ -221,22 +334,38 @@ impl GyroRuntime {
         self.deadzone_active = false;
     }
 
+    /// Kept for existing callers; daemon uses `process_output`.
+    #[allow(dead_code)]
     pub fn process(
         &mut self,
         s: &ControllerState,
         cfg: &GyroConfig,
         touchpad_owned: bool,
     ) -> (i32, i32) {
+        self.process_output(s, cfg, touchpad_owned).mouse
+    }
+
+    pub fn process_output(
+        &mut self,
+        s: &ControllerState,
+        cfg: &GyroConfig,
+        touchpad_owned: bool,
+    ) -> GyroOutput {
+        let centered = GyroOutput {
+            mouse: (0, 0),
+            stick: cfg.output.is_stick().then_some([0.0, 0.0]),
+        };
+
         if !cfg.enabled {
             self.reset();
-            return (0, 0);
+            return centered;
         }
 
         let active = self.is_activation_active(s, &cfg.activation, touchpad_owned);
 
         if !active {
             self.reset_filter();
-            return (0, 0);
+            return centered;
         }
 
         let rate = cfg.dps_from_state(s);
@@ -246,13 +375,16 @@ impl GyroRuntime {
             self.primed = true;
             self.smoothed = rate;
             self.filter_primed = true;
-            return (0, 0);
+            return centered;
         }
 
         let delta = s.sensor_timestamp.wrapping_sub(self.prev_ts);
         self.prev_ts = s.sensor_timestamp;
         if delta == 0 {
-            return (0, 0);
+            return GyroOutput {
+                mouse: (0, 0),
+                stick: None,
+            };
         }
         let dt = clamp_dt(timestamp_delta_seconds_scaled(delta, s.timestamp_unit_us));
 
@@ -276,13 +408,20 @@ impl GyroRuntime {
             if speed < deadzone * 0.8 {
                 self.deadzone_active = false;
                 self.accum = [0.0; 2];
-                return (0, 0);
+                return centered;
             }
         } else if speed < deadzone {
             self.accum = [0.0; 2];
-            return (0, 0);
+            return centered;
         } else {
             self.deadzone_active = true;
+        }
+
+        if cfg.output.is_stick() {
+            return GyroOutput {
+                mouse: (0, 0),
+                stick: Some(cfg.stick_deflection(yaw, pitch)),
+            };
         }
 
         let precision = cfg.precision_multiplier(speed);
@@ -303,7 +442,10 @@ impl GyroRuntime {
             .clamp(-MAX_COUNTS_PER_TICK, MAX_COUNTS_PER_TICK) as i32;
         self.accum[0] -= out_x as f32;
         self.accum[1] -= out_y as f32;
-        (out_x, out_y)
+        GyroOutput {
+            mouse: (out_x, out_y),
+            stick: None,
+        }
     }
 }
 
@@ -344,6 +486,25 @@ mod tests {
         out
     }
 
+    fn stick_cfg() -> GyroConfig {
+        GyroConfig {
+            output: GyroOutputMode::RightStick,
+            stick_deadzone: 0.0,
+            ..cfg()
+        }
+    }
+
+    fn run_output(cfg: &GyroConfig, gyro: [i16; 3], dt_raw: u32, ticks: u32) -> Vec<GyroOutput> {
+        let mut runtime = GyroRuntime::new();
+        let mut ts = 0u32;
+        let mut out = Vec::new();
+        for _ in 0..=ticks {
+            out.push(runtime.process_output(&sample(ts, gyro), cfg, true));
+            ts = ts.wrapping_add(dt_raw);
+        }
+        out
+    }
+
     #[test]
     fn defaults_match_spec() {
         let cfg = GyroConfig::default();
@@ -358,6 +519,11 @@ mod tests {
         assert_eq!(cfg.smoothing, 0.0);
         assert!(!cfg.invert_x);
         assert!(!cfg.invert_y);
+        assert_eq!(cfg.output, GyroOutputMode::Mouse);
+        assert_eq!(cfg.stick_max_rate, 360.0);
+        assert_eq!(cfg.stick_sensitivity, 1.0);
+        assert_eq!(cfg.stick_deadzone, 0.05);
+        assert_eq!(cfg.stick_curve, GyroStickCurve::Linear);
         assert_eq!(cfg.bias_dps, [0.0; 3]);
     }
 
@@ -365,6 +531,11 @@ mod tests {
     fn serde_uses_defaults_for_missing_fields() {
         let parsed: GyroConfig = serde_json::from_str("{}").expect("parse empty config");
         assert_eq!(parsed, GyroConfig::default());
+
+        let legacy: GyroConfig =
+            serde_json::from_str(r#"{"stick_max_rate":360.0,"stick_deadzone":0.05}"#)
+                .expect("parse config without stick_sensitivity");
+        assert_eq!(legacy.stick_sensitivity, 1.0);
     }
 
     #[test]
@@ -544,6 +715,385 @@ mod tests {
         let out = run_ticks(&inverted, [1440, 1440, 0], 30_000, 1);
         assert!(out.0 > 0, "Invert X flips yaw");
         assert!(out.1 > 0, "Invert Y flips pitch");
+    }
+
+    #[test]
+    fn output_defaults_and_legacy_serde() {
+        let cfg = GyroConfig::default();
+        assert_eq!(cfg.output, GyroOutputMode::Mouse);
+        assert_eq!(cfg.stick_max_rate, 360.0);
+        assert_eq!(cfg.stick_deadzone, 0.05);
+        assert_eq!(cfg.stick_curve, GyroStickCurve::Linear);
+
+        let old = r#"{"enabled":true,"activation":"Always","dots_per_360":6545.0,"sensitivity":2.5,"output_mixer":0.0,"acceleration":"Off","speed_deadzone":0.36,"precision_speed":0.75,"smoothing":0.0,"invert_x":false,"invert_y":false,"bias_dps":[0.0,0.0,0.0]}"#;
+        let parsed: GyroConfig = serde_json::from_str(old).expect("parse old config");
+        assert_eq!(parsed.output, GyroOutputMode::Mouse);
+        assert_eq!(parsed.stick_max_rate, 360.0);
+        assert_eq!(parsed.stick_deadzone, 0.05);
+        assert_eq!(parsed.stick_curve, GyroStickCurve::Linear);
+    }
+
+    #[test]
+    fn output_mode_and_curve_round_trip() {
+        for output in [
+            GyroOutputMode::Mouse,
+            GyroOutputMode::RightStick,
+            GyroOutputMode::LeftStick,
+        ] {
+            let cfg = GyroConfig {
+                output,
+                ..Default::default()
+            };
+            let json = serde_json::to_string(&cfg).expect("serialize");
+            let back: GyroConfig = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(back.output, output);
+        }
+
+        for curve in [
+            GyroStickCurve::Linear,
+            GyroStickCurve::Relaxed,
+            GyroStickCurve::Aggressive,
+            GyroStickCurve::Exponential,
+        ] {
+            let cfg = GyroConfig {
+                stick_curve: curve,
+                ..Default::default()
+            };
+            let json = serde_json::to_string(&cfg).expect("serialize");
+            let back: GyroConfig = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(back.stick_curve, curve);
+        }
+    }
+
+    #[test]
+    fn stick_signs_match_mouse_conventions() {
+        let cfg = stick_cfg();
+
+        let out = run_output(&cfg, [0, -1440, 0], 30_000, 1);
+        assert!(out.iter().all(|o| o.mouse == (0, 0)));
+        let d = out[1].stick.expect("stick output");
+        assert!((d[0] - 0.25).abs() < 1e-4, "yaw right -> +x, got {d:?}");
+        assert!(d[1].abs() < 1e-6);
+
+        let out = run_output(&cfg, [1440, 0, 0], 30_000, 1);
+        let d = out[1].stick.expect("stick output");
+        assert!((d[1] + 0.25).abs() < 1e-4, "pitch up -> -y, got {d:?}");
+        assert!(d[0].abs() < 1e-6);
+
+        // Raw +RY is yaw left.
+        let out = run_output(&cfg, [0, 1440, 0], 30_000, 1);
+        assert!(out[1].stick.unwrap()[0] < 0.0);
+
+        let mut left = cfg.clone();
+        left.output = GyroOutputMode::LeftStick;
+        let out = run_output(&left, [0, -1440, 0], 30_000, 1);
+        assert!(out[1].stick.unwrap()[0] > 0.0);
+    }
+
+    #[test]
+    fn stick_invert_flips_deflection() {
+        let mut cfg = stick_cfg();
+        cfg.invert_x = true;
+        assert!((cfg.stick_deflection(90.0, 0.0)[0] + 0.25).abs() < 1e-4);
+
+        cfg.invert_x = false;
+        cfg.invert_y = true;
+        assert!((cfg.stick_deflection(0.0, -90.0)[1] - 0.25).abs() < 1e-4);
+    }
+
+    #[test]
+    fn stick_saturates_at_and_beyond_max_rate() {
+        let cfg = stick_cfg();
+        assert_eq!(cfg.stick_deflection(360.0, 0.0), [1.0, 0.0]);
+        assert_eq!(cfg.stick_deflection(4000.0, 0.0), [1.0, 0.0]);
+        assert_eq!(cfg.stick_deflection(-720.0, 0.0), [-1.0, 0.0]);
+        assert_eq!(cfg.stick_deflection(0.0, -360.0), [0.0, -1.0]);
+    }
+
+    #[test]
+    fn stick_sensitivity_scales_before_max_rate() {
+        let cfg = stick_cfg();
+        assert_eq!(cfg.stick_sensitivity, 1.0);
+        assert!((cfg.stick_deflection(180.0, 0.0)[0] - 0.5).abs() < 1e-6);
+
+        let mut faster = stick_cfg();
+        faster.stick_sensitivity = 2.0;
+        assert_eq!(faster.stick_deflection(180.0, 0.0), [1.0, 0.0]);
+
+        let mut slower = stick_cfg();
+        slower.stick_sensitivity = 0.5;
+        assert!((slower.stick_deflection(360.0, 0.0)[0] - 0.5).abs() < 1e-6);
+        assert_eq!(slower.stick_deflection(720.0, 0.0), [1.0, 0.0]);
+
+        let diagonal = faster.stick_deflection(180.0, 180.0);
+        assert!((diagonal[0] - diagonal[1]).abs() < 1e-6);
+        assert!(diagonal[0] > 0.0);
+    }
+
+    #[test]
+    fn stick_sensitivity_sanitizes_and_clamps() {
+        let cfg = stick_cfg();
+
+        for sensitivity in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut fallback = stick_cfg();
+            fallback.stick_sensitivity = sensitivity;
+            assert_eq!(
+                fallback.stick_deflection(90.0, 45.0),
+                cfg.stick_deflection(90.0, 45.0)
+            );
+        }
+
+        let mut high = stick_cfg();
+        high.stick_sensitivity = 100.0;
+        assert!((high.stick_deflection(18.0, 0.0)[0] - 0.5).abs() < 1e-6);
+        assert_eq!(high.stick_deflection(36.0, 0.0), [1.0, 0.0]);
+
+        let mut low = stick_cfg();
+        low.stick_sensitivity = 0.0;
+        assert!((low.stick_deflection(360.0, 0.0)[0] - 0.1).abs() < 1e-6);
+        assert_eq!(low.stick_deflection(3600.0, 0.0), [1.0, 0.0]);
+    }
+
+    #[test]
+    fn stick_deadzone_is_radial_and_reescales() {
+        let mut cfg = stick_cfg();
+        cfg.stick_deadzone = 0.5;
+        assert_eq!(cfg.stick_deflection(180.0, 0.0), [0.0, 0.0]);
+
+        let d = cfg.stick_deflection(270.0, 0.0);
+        assert!((d[0] - 0.5).abs() < 1e-4);
+
+        let d = cfg.stick_deflection(180.0, 180.0);
+        assert!(d[0] > 0.0 && d[1] > 0.0);
+        assert!((d[0] - d[1]).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stick_curves_match_stick_mouse() {
+        assert_eq!(GyroStickCurve::Linear.apply(0.5), 0.5);
+        assert_eq!(GyroStickCurve::Relaxed.apply(0.5), 0.25);
+        assert_eq!(GyroStickCurve::Aggressive.apply(0.5), 0.5f32.sqrt());
+        assert_eq!(GyroStickCurve::Exponential.apply(0.5), 0.125);
+
+        let mut cfg = stick_cfg();
+        for (curve, expected) in [
+            (GyroStickCurve::Linear, 0.5),
+            (GyroStickCurve::Relaxed, 0.25),
+            (GyroStickCurve::Aggressive, 0.5f32.sqrt()),
+            (GyroStickCurve::Exponential, 0.125),
+        ] {
+            cfg.stick_curve = curve;
+            let d = cfg.stick_deflection(180.0, 0.0)[0];
+            assert!((d - expected).abs() < 1e-5, "{curve:?} gave {d}");
+        }
+    }
+
+    #[test]
+    fn stick_diagonal_preserves_direction_and_normalizes() {
+        let cfg = stick_cfg();
+        let d = cfg.stick_deflection(180.0, 180.0);
+        assert!((d[0] - 0.5).abs() < 1e-4);
+        assert!((d[1] - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn stick_output_ignores_mouse_response_settings() {
+        let mut tuned = stick_cfg();
+        tuned.dots_per_360 = 1.0;
+        tuned.sensitivity = 0.01;
+        tuned.output_mixer = 1.0;
+        tuned.acceleration = GyroAcceleration::Aggressive;
+        tuned.precision_speed = 1000.0;
+        assert_eq!(
+            tuned.stick_deflection(90.0, 45.0),
+            stick_cfg().stick_deflection(90.0, 45.0)
+        );
+
+        let out = run_output(&tuned, [1440, -1440, 0], 30_000, 1);
+        let d = out[1].stick.expect("stick output");
+        assert!((d[0] - 0.25).abs() < 1e-4, "got {d:?}");
+        assert!((d[1] + 0.25).abs() < 1e-4, "got {d:?}");
+    }
+
+    #[test]
+    fn stick_smoothing_uses_previous_sample() {
+        let mut cfg = stick_cfg();
+        cfg.smoothing = 0.5;
+        let mut runtime = GyroRuntime::new();
+        runtime.process_output(&sample(0, [0, -1440, 0]), &cfg, true);
+        let out = runtime.process_output(&sample(30_000, [0, 0, 0]), &cfg, true);
+        let d = out.stick.expect("stick output");
+        assert!((d[0] - 0.125).abs() < 1e-4, "got {d:?}");
+    }
+
+    #[test]
+    fn stick_activation_gates_and_centers() {
+        let mut cfg = stick_cfg();
+        cfg.activation = GyroActivation::Hold { button: Button::R3 };
+        let mut runtime = GyroRuntime::new();
+        let mut s = sample(0, [0, -1440, 0]);
+
+        let out = runtime.process_output(&s, &cfg, true);
+        assert_eq!(out.stick, Some([0.0, 0.0]));
+
+        s.buttons = BTN_R3;
+        s.sensor_timestamp = 30_000;
+        assert_eq!(
+            runtime.process_output(&s, &cfg, true).stick,
+            Some([0.0, 0.0]),
+            "priming tick stays centered"
+        );
+
+        s.sensor_timestamp = 60_000;
+        let out = runtime.process_output(&s, &cfg, true);
+        assert!(out.stick.unwrap()[0] > 0.0);
+
+        s.buttons = 0;
+        s.sensor_timestamp = 90_000;
+        let out = runtime.process_output(&s, &cfg, true);
+        assert_eq!(out.stick, Some([0.0, 0.0]), "release centers output");
+        assert_eq!(out.mouse, (0, 0));
+    }
+
+    #[test]
+    fn stick_speed_deadzone_centers_output() {
+        let mut cfg = stick_cfg();
+        cfg.speed_deadzone = 10.0;
+        let mut runtime = GyroRuntime::new();
+
+        assert_eq!(
+            runtime
+                .process_output(&sample(0, [0, 80, 0]), &cfg, true)
+                .stick,
+            Some([0.0, 0.0])
+        );
+        assert_eq!(
+            runtime
+                .process_output(&sample(30_000, [0, 80, 0]), &cfg, true)
+                .stick,
+            Some([0.0, 0.0])
+        );
+
+        let out = runtime.process_output(&sample(60_000, [0, -1440, 0]), &cfg, true);
+        assert!(out.stick.unwrap()[0] > 0.0);
+    }
+
+    #[test]
+    fn stick_disabled_and_reset_center() {
+        let mut cfg = stick_cfg();
+        cfg.enabled = false;
+        let mut runtime = GyroRuntime::new();
+        let s = sample(0, [0, -1440, 0]);
+        assert_eq!(
+            runtime.process_output(&s, &cfg, true).stick,
+            Some([0.0, 0.0])
+        );
+
+        cfg.enabled = true;
+        runtime.process_output(&s, &cfg, true);
+        let s2 = sample(30_000, [0, -1440, 0]);
+        assert!(runtime.process_output(&s2, &cfg, true).stick.unwrap()[0] > 0.0);
+
+        runtime.reset();
+        assert_eq!(
+            runtime.process_output(&s2, &cfg, true).stick,
+            Some([0.0, 0.0])
+        );
+    }
+
+    #[test]
+    fn stick_duplicate_timestamp_holds_previous_axis() {
+        let cfg = stick_cfg();
+        let mut runtime = GyroRuntime::new();
+        let mut s = sample(0, [0, -1440, 0]);
+        assert_eq!(
+            runtime.process_output(&s, &cfg, true).stick,
+            Some([0.0, 0.0])
+        );
+
+        s.sensor_timestamp = 30_000;
+        assert!(runtime.process_output(&s, &cfg, true).stick.unwrap()[0] > 0.0);
+
+        let out = runtime.process_output(&s, &cfg, true);
+        assert_eq!(out.stick, None);
+        assert_eq!(out.mouse, (0, 0));
+    }
+
+    #[test]
+    fn mouse_mode_output_matches_process() {
+        let cfg = cfg();
+        let mut legacy = GyroRuntime::new();
+        let mut output = GyroRuntime::new();
+        let mut ts = 0u32;
+        for _ in 0..12 {
+            let s = sample(ts, [100, -1440, 0]);
+            let out = output.process_output(&s, &cfg, true);
+            assert_eq!(out.mouse, legacy.process(&s, &cfg, true));
+            assert_eq!(out.stick, None);
+            ts = ts.wrapping_add(30_000);
+        }
+    }
+
+    #[test]
+    fn triton_scale_drives_stick_deflection() {
+        let cfg = stick_cfg();
+        let mut runtime = GyroRuntime::new();
+        let mut s = sample(0, [0, -16384, 0]);
+        s.gyro_counts_per_dps = crate::steam_controller::TRITON_GYRO_COUNTS_PER_DPS;
+        s.timestamp_unit_us = 32.0;
+        assert_eq!(
+            runtime.process_output(&s, &cfg, true).stick,
+            Some([0.0, 0.0])
+        );
+
+        s.sensor_timestamp = 32;
+        let out = runtime.process_output(&s, &cfg, true);
+        let d = out.stick.expect("stick output");
+        assert!((d[0] - 1.0).abs() < 1e-4, "1000 °/s saturates, got {d:?}");
+    }
+
+    #[test]
+    fn stick_max_rate_zero_is_safe() {
+        let mut cfg = stick_cfg();
+        cfg.stick_max_rate = 0.0;
+        let d = cfg.stick_deflection(90.0, 0.0);
+        assert!(d[0].is_finite());
+        assert!((d[0] - 1.0).abs() < 1e-5);
+
+        cfg.stick_max_rate = f32::NAN;
+        let d = cfg.stick_deflection(90.0, 0.0);
+        assert!(d.iter().all(|v| v.is_finite()));
+
+        assert_eq!(cfg.stick_deflection(0.0, 0.0), [0.0, 0.0]);
+        assert_eq!(cfg.stick_deflection(f32::NAN, 0.0), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn stick_deflection_adds_to_u8_and_clamps() {
+        let mut x = 128;
+        let mut y = 128;
+        apply_stick_deflection(&mut x, &mut y, [1.0, 1.0]);
+        assert_eq!((x, y), (255, 255));
+
+        let mut x = 128;
+        let mut y = 128;
+        apply_stick_deflection(&mut x, &mut y, [-1.0, -1.0]);
+        assert_eq!((x, y), (0, 0));
+
+        let mut x = 200;
+        let mut y = 50;
+        apply_stick_deflection(&mut x, &mut y, [0.25, -0.25]);
+        assert_eq!((x, y), (232, 18));
+
+        let mut x = 130;
+        let mut y = 120;
+        apply_stick_deflection(&mut x, &mut y, [0.5, -0.5]);
+        assert_eq!((x, y), (194, 56));
+
+        let mut x = 130;
+        let mut y = 120;
+        apply_stick_deflection(&mut x, &mut y, [f32::NAN, f32::INFINITY]);
+        assert_eq!((x, y), (130, 120));
     }
 
     #[test]

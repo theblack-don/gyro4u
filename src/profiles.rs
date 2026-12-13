@@ -790,6 +790,7 @@ impl Default for Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gyro::{GyroOutputMode, GyroStickCurve};
     use crate::remap::SlotPolicy;
 
     const LEGACY: &str = include_str!("../tests/fixtures/profile_v1_legacy.json");
@@ -1105,6 +1106,41 @@ mod tests {
         let transform = p.to_input_transform();
 
         assert_eq!(transform.gyro_mouse, p.gyro_mouse);
+    }
+
+    #[test]
+    fn old_gyro_json_defaults_stick_output_fields() {
+        let mut json = serde_json::to_value(Profile::default()).expect("serialize profile");
+        let gyro = json
+            .get_mut("gyro_mouse")
+            .and_then(|value| value.as_object_mut())
+            .expect("gyro object");
+        for key in [
+            "output",
+            "stick_max_rate",
+            "stick_sensitivity",
+            "stick_deadzone",
+            "stick_curve",
+        ] {
+            gyro.remove(key);
+        }
+
+        let back: Profile = serde_json::from_value(json).expect("parse old profile");
+        assert_eq!(back.gyro_mouse.output, GyroOutputMode::Mouse);
+        assert_eq!(back.gyro_mouse.stick_max_rate, 360.0);
+        assert_eq!(back.gyro_mouse.stick_sensitivity, 1.0);
+        assert_eq!(back.gyro_mouse.stick_deadzone, 0.05);
+        assert_eq!(back.gyro_mouse.stick_curve, GyroStickCurve::Linear);
+
+        let mut partial = serde_json::to_value(Profile::default()).expect("serialize profile");
+        partial["gyro_mouse"] = serde_json::json!({ "enabled": true });
+        let back: Profile = serde_json::from_value(partial).expect("parse partial gyro");
+        assert!(back.gyro_mouse.enabled);
+        assert_eq!(back.gyro_mouse.output, GyroOutputMode::Mouse);
+        assert_eq!(back.gyro_mouse.stick_max_rate, 360.0);
+        assert_eq!(back.gyro_mouse.stick_sensitivity, 1.0);
+        assert_eq!(back.gyro_mouse.stick_deadzone, 0.05);
+        assert_eq!(back.gyro_mouse.stick_curve, GyroStickCurve::Linear);
     }
 
     #[test]
@@ -1604,6 +1640,24 @@ mod tests {
 
         assert_eq!(flydigi.device, ControllerKind::FlydigiVader5Pro);
         assert_eq!(flydigi.gyro_mouse.bias_dps, [0.0; 3]);
+    }
+
+    #[test]
+    fn conversion_preserves_stick_output_settings() {
+        let mut p = Profile::default_for_device("Stick".into(), ControllerKind::DualSense);
+        p.gyro_mouse.output = GyroOutputMode::LeftStick;
+        p.gyro_mouse.stick_max_rate = 220.0;
+        p.gyro_mouse.stick_deadzone = 0.2;
+        p.gyro_mouse.stick_curve = GyroStickCurve::Exponential;
+        p.gyro_mouse.bias_dps = [0.1, 0.2, 0.3];
+
+        p.convert_to_device(ControllerKind::EightBitDoPro3);
+
+        assert_eq!(p.gyro_mouse.output, GyroOutputMode::LeftStick);
+        assert_eq!(p.gyro_mouse.stick_max_rate, 220.0);
+        assert_eq!(p.gyro_mouse.stick_deadzone, 0.2);
+        assert_eq!(p.gyro_mouse.stick_curve, GyroStickCurve::Exponential);
+        assert_eq!(p.gyro_mouse.bias_dps, [0.0; 3]);
     }
 
     #[test]

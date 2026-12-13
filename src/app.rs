@@ -14,6 +14,7 @@ use crate::{
     controller::{self, ControllerFamily, PhysicalController},
     daemon::DaemonManager,
     firmware_controller::FirmwareController,
+    gamesir_config,
     gyro::GyroConfig,
     input_poller::InputPoller,
     inputs::{ControllerKind, ControllerState},
@@ -119,6 +120,7 @@ pub(crate) struct DS4UApp {
     pub(crate) touchpad: TouchpadState,
     pub(crate) haptic_state: HapticState,
     pub(crate) remap: RemapState,
+    pub(crate) onboard: OnboardState,
 
     pub(crate) firmware: FirmwareController,
     pub(crate) input: InputPoller,
@@ -269,6 +271,7 @@ impl DS4UApp {
             },
 
             remap: RemapState::default(),
+            onboard: OnboardState::default(),
 
             firmware: FirmwareController::new(),
             input: InputPoller::new(),
@@ -429,6 +432,7 @@ impl DS4UApp {
     }
 
     fn handoff_direct_controller(&mut self) {
+        self.clear_onboard_session();
         if self.controller.is_none() {
             return;
         }
@@ -529,6 +533,12 @@ impl DS4UApp {
             self.firmware.current_version = None;
             self.firmware.build_date = None;
             self.firmware.build_time = None;
+        }
+
+        let identity_changed = self.controller_serial.as_deref() != Some(info.identity.as_str())
+            || self.controller_kind != Some(info.kind);
+        if identity_changed {
+            self.clear_onboard_session();
         }
 
         self.controller_serial = Some(info.identity.clone());
@@ -770,6 +780,7 @@ impl DS4UApp {
 
     fn disconnect_controller(&mut self) {
         self.stop_touchpad_filter();
+        self.clear_onboard_session();
         self.controller = None;
         self.battery_info = None;
         self.ipc = None;
@@ -1336,6 +1347,10 @@ impl DS4UApp {
             return;
         }
 
+        if self.onboard_job_active() {
+            return;
+        }
+
         if self.refresh_hid_devices() {
             self.refresh_controller_inventory();
         }
@@ -1355,6 +1370,11 @@ impl DS4UApp {
             match info {
                 Ok(Some((serial, pid, is_bt, kind, _transport))) => {
                     let kind_changed = self.controller_kind != Some(kind);
+                    let identity_changed =
+                        self.controller_serial.as_deref() != Some(serial.as_str()) || kind_changed;
+                    if identity_changed {
+                        self.clear_onboard_session();
+                    }
                     self.controller_serial = Some(serial);
                     self.controller_is_bt = Some(is_bt);
                     self.controller_product_id = Some(pid);
@@ -1378,6 +1398,7 @@ impl DS4UApp {
                         .pending_controller_target
                         .is_some_and(|pending| pending.since.elapsed() < Duration::from_secs(3));
                     if !grace {
+                        self.clear_onboard_session();
                         self.controller = None;
                         self.battery_info = None;
                         self.controller_serial = None;
@@ -2108,7 +2129,306 @@ impl DS4UApp {
         true
     }
 
+    pub(crate) fn onboard_job_active(&self) -> bool {
+        self.onboard.job.is_some()
+    }
+
+    /// Drop device-specific onboard state; the backup file/state is kept.
+    fn clear_onboard_session(&mut self) {
+        if self.onboard.job.is_some() {
+            return;
+        }
+        self.onboard.snapshot = None;
+        self.onboard.read_at = None;
+        self.onboard.outcome = None;
+        self.onboard.confirm = None;
+        self.onboard.firmware_override = false;
+        self.onboard.error.clear();
+        self.onboard.status.clear();
+    }
+
+    fn onboard_result_applicable(&self) -> bool {
+        self.controller.is_some() && !self.using_daemon() && self.is_gamesir()
+    }
+
+    fn onboard_write_firmware_allowed(
+        &mut self,
+        before: &gamesir_config::GameSirConfigSnapshot,
+    ) -> bool {
+        match gamesir_config::firmware_support(before.firmware) {
+            gamesir_config::FirmwareSupport::Verified => true,
+            gamesir_config::FirmwareSupport::Untested if self.onboard.firmware_override => true,
+            gamesir_config::FirmwareSupport::Untested => {
+                self.onboard.error = format!(
+                    "Firmware {} is untested; confirm the untested-firmware override before writing",
+                    gamesir_config::firmware_label(before.firmware)
+                );
+                false
+            }
+            gamesir_config::FirmwareSupport::Blocked => {
+                self.onboard.error = format!(
+                    "Writes are blocked on firmware {}; only 2.0.6 is verified",
+                    gamesir_config::firmware_label(before.firmware)
+                );
+                false
+            }
+        }
+    }
+
+    pub(crate) fn daemon_detached(&self) -> bool {
+        self.daemon_manager.is_detached()
+    }
+
+    /// True when a daemon process may own the controller, even if its protocol
+    /// is incompatible with this build.
+    pub(crate) fn daemon_process_alive(&mut self) -> bool {
+        self.daemon_alive() || self.daemon_incompatible.is_some()
+    }
+
+    fn onboard_start_allowed(&mut self) -> bool {
+        if self.onboard.job.is_some() {
+            self.onboard.error = "Wait for the current onboard transaction to finish".to_string();
+            return false;
+        }
+        if self.controller.is_none() || self.using_daemon() {
+            self.onboard.error =
+                "Connect the GameSir Tarantula Pro directly in XInput/PC mode first".to_string();
+            return false;
+        }
+        if self.daemon_process_alive() {
+            self.onboard.error =
+                "Stop the gyro4u daemon before reading or writing onboard mappings".to_string();
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn refresh_onboard_backup(&mut self, force: bool) {
+        let due = force
+            || self
+                .onboard
+                .backup_checked_at
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(1));
+        if !due {
+            return;
+        }
+        self.onboard.backup_checked_at = Some(Instant::now());
+        self.onboard.backup = gamesir_config::load_backup().ok();
+    }
+
+    pub(crate) fn start_onboard_read(&mut self) {
+        if !self.onboard_start_allowed() {
+            return;
+        }
+        let Some(controller) = self.controller.clone() else {
+            return;
+        };
+        self.stop_input_polling();
+        let (tx, rx) = mpsc::channel();
+        self.onboard.job = Some(OnboardJob {
+            kind: OnboardJobKind::Read,
+            rx,
+        });
+        self.onboard.status = "Reading onboard configuration...".to_string();
+        self.onboard.error.clear();
+        thread::spawn(move || {
+            let result = {
+                let mut ctrl = mlock(&controller);
+                ctrl.read_gamesir_onboard_config()
+            };
+            let _ = tx.send(OnboardJobResult::Read(
+                result.map_err(|error| error.to_string()),
+            ));
+        });
+    }
+
+    pub(crate) fn start_onboard_write(&mut self) {
+        if !self.onboard_start_allowed() {
+            return;
+        }
+        let Some(before) = self.onboard.snapshot.clone() else {
+            self.onboard.error = "Read the controller before writing onboard mappings".to_string();
+            return;
+        };
+        if !self.onboard_write_firmware_allowed(&before) {
+            return;
+        }
+        let projection = gamesir_config::build_projection(
+            &self.remap.bindings,
+            &self.remap.layers,
+            &self.gyro.mouse,
+            &before,
+        );
+        let plan = projection.write_plan(&before);
+        if plan.is_empty() {
+            self.onboard.status = "No onboard changes to write".to_string();
+            self.onboard.error.clear();
+            return;
+        }
+        let Some(controller) = self.controller.clone() else {
+            return;
+        };
+        self.stop_input_polling();
+        let (tx, rx) = mpsc::channel();
+        self.onboard.job = Some(OnboardJob {
+            kind: OnboardJobKind::Write,
+            rx,
+        });
+        self.onboard.status =
+            "Writing onboard configuration... Do not unplug the controller".to_string();
+        self.onboard.error.clear();
+        self.onboard.outcome = None;
+        thread::spawn(move || {
+            let result = gamesir_config::save_backup(&before).and_then(|()| {
+                let mut ctrl = mlock(&controller);
+                ctrl.write_gamesir_onboard_config(&plan, &before)
+            });
+            let _ = tx.send(OnboardJobResult::Write(
+                result.map_err(|error| error.to_string()),
+            ));
+        });
+    }
+
+    pub(crate) fn start_onboard_restore(&mut self) {
+        if !self.onboard_start_allowed() {
+            return;
+        }
+        let Some(before) = self.onboard.snapshot.clone() else {
+            self.onboard.error =
+                "Read the controller before restoring the last onboard backup".to_string();
+            return;
+        };
+        if !self.onboard_write_firmware_allowed(&before) {
+            return;
+        }
+        let Some(controller) = self.controller.clone() else {
+            return;
+        };
+        self.stop_input_polling();
+        let (tx, rx) = mpsc::channel();
+        self.onboard.job = Some(OnboardJob {
+            kind: OnboardJobKind::Restore,
+            rx,
+        });
+        self.onboard.status =
+            "Restoring last onboard backup... Do not unplug the controller".to_string();
+        self.onboard.error.clear();
+        self.onboard.outcome = None;
+        thread::spawn(move || {
+            let result = (|| {
+                let backup = gamesir_config::load_backup()?;
+                let mut ctrl = mlock(&controller);
+                let before = ctrl.read_gamesir_onboard_config()?;
+                let plan = backup.restore_plan();
+                ctrl.write_gamesir_onboard_config(&plan, &before)
+            })();
+            let _ = tx.send(OnboardJobResult::Write(
+                result.map_err(|error: anyhow::Error| error.to_string()),
+            ));
+        });
+    }
+
+    pub(crate) fn poll_onboard_job(&mut self) {
+        let Some(job) = self.onboard.job.as_ref() else {
+            return;
+        };
+        let result = match job.rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.onboard.job = None;
+                self.onboard.error = "Onboard worker stopped unexpectedly".to_string();
+                return;
+            }
+        };
+        let kind = job.kind;
+        self.onboard.job = None;
+        if matches!(
+            &result,
+            OnboardJobResult::Read(Ok(_)) | OnboardJobResult::Write(Ok(_))
+        ) && !self.onboard_result_applicable()
+        {
+            self.clear_onboard_session();
+            self.onboard.error = "Discarded the onboard result because the controller changed or \
+                                  is no longer directly connected"
+                .to_string();
+            if let Some(ctx) = &self.egui_ctx {
+                ctx.request_repaint();
+            }
+            return;
+        }
+        match result {
+            OnboardJobResult::Read(Ok(snapshot)) => {
+                self.onboard.status = format!(
+                    "Read {} onboard mappings (firmware {})",
+                    snapshot.key_mappings.len(),
+                    gamesir_config::firmware_label(snapshot.firmware)
+                );
+                self.onboard.snapshot = Some(snapshot);
+                self.onboard.read_at = Some(Instant::now());
+                self.onboard.outcome = None;
+                self.onboard.error.clear();
+                self.onboard.firmware_override = false;
+                self.refresh_onboard_backup(true);
+            }
+            OnboardJobResult::Read(Err(error)) => {
+                self.onboard.error = error;
+                self.onboard.status = "Onboard read failed".to_string();
+            }
+            OnboardJobResult::Write(Ok(outcome)) => {
+                let attempted = outcome.attempted_count();
+                let verified = outcome.verified_count();
+                self.onboard.status = if attempted == 0 {
+                    "No onboard changes were needed".to_string()
+                } else if outcome.mismatches.is_empty() {
+                    format!(
+                        "{}: verified {verified} of {attempted} writes",
+                        if kind == OnboardJobKind::Restore {
+                            "Restored last backup"
+                        } else {
+                            "Onboard configuration saved"
+                        }
+                    )
+                } else {
+                    format!(
+                        "{}: {verified} of {attempted} writes verified, {} mismatch(es)",
+                        if kind == OnboardJobKind::Restore {
+                            "Restored last backup"
+                        } else {
+                            "Onboard configuration saved"
+                        },
+                        outcome.mismatches.len()
+                    )
+                };
+                self.onboard.snapshot = Some(outcome.read_back.clone());
+                self.onboard.read_at = Some(Instant::now());
+                self.onboard.outcome = Some(outcome);
+                self.onboard.error.clear();
+                self.onboard.confirm = None;
+                self.onboard.firmware_override = false;
+                self.refresh_onboard_backup(true);
+            }
+            OnboardJobResult::Write(Err(error)) => {
+                self.onboard.snapshot = None;
+                self.onboard.outcome = None;
+                self.onboard.error = error;
+                self.onboard.status = "Onboard write failed".to_string();
+                self.onboard.confirm = None;
+                self.onboard.firmware_override = false;
+                self.refresh_onboard_backup(true);
+            }
+        }
+        if let Some(ctx) = &self.egui_ctx {
+            ctx.request_repaint();
+        }
+    }
+
     pub(crate) fn start_daemon_process(&mut self) {
+        if self.onboard_job_active() {
+            self.error_message =
+                "Wait for the onboard transaction to finish before starting the daemon".to_string();
+            return;
+        }
         let addr = crate::ipc::daemon_endpoint();
         match probe_daemon(&addr) {
             DaemonCompatibility::Compatible { .. } => {
@@ -2174,6 +2494,11 @@ impl DS4UApp {
     }
 
     pub(crate) fn stop_daemon_process(&mut self) {
+        if self.onboard_job_active() {
+            self.error_message =
+                "Wait for the onboard transaction to finish before stopping the daemon".to_string();
+            return;
+        }
         let addr = crate::ipc::daemon_endpoint();
         if matches!(probe_daemon(&addr), DaemonCompatibility::Unavailable { .. }) {
             self.error_message = "Daemon is not running".into();
@@ -2208,6 +2533,12 @@ impl DS4UApp {
     }
 
     pub(crate) fn attach_daemon(&mut self) {
+        if self.onboard_job_active() {
+            self.error_message =
+                "Wait for the onboard transaction to finish before attaching the daemon"
+                    .to_string();
+            return;
+        }
         let addr = crate::ipc::daemon_endpoint();
         let client = match IpcClient::try_connect(&addr) {
             Some(c) => Arc::new(Mutex::new(c)),
@@ -2232,6 +2563,12 @@ impl DS4UApp {
     }
 
     pub(crate) fn detach_daemon(&mut self) {
+        if self.onboard_job_active() {
+            self.error_message =
+                "Wait for the onboard transaction to finish before detaching from the daemon"
+                    .to_string();
+            return;
+        }
         if self.ipc.is_none() {
             return;
         }
@@ -2242,6 +2579,12 @@ impl DS4UApp {
     }
 
     pub(crate) fn set_controller_preference(&mut self, preference: ControllerPreference) {
+        if self.onboard_job_active() {
+            self.error_message =
+                "Wait for the onboard transaction to finish before switching controllers"
+                    .to_string();
+            return;
+        }
         // Persist even when the enum is unchanged: the previous switch may
         // have failed, and re-selecting must retry the target family.
         self.settings.controller_preference = preference;

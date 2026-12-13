@@ -10,6 +10,7 @@ use crate::{
     dualsense::{DualSense, HAPTICS_PACKET_SAMPLES},
     eightbitdo::{self, EightBitDoPro3},
     gamesir::{self, GameSirTarantulaPro},
+    gamesir_config::{GameSirConfigSnapshot, GameSirWriteOutcome, GameSirWritePlan},
     inputs::{ControllerCapabilities, ControllerKind, ControllerState},
     nintendo::{self, NintendoSwitchPro},
     settings::ControllerPreference,
@@ -1184,6 +1185,20 @@ impl PhysicalController {
         }
     }
 
+    pub fn get_feature_report(&mut self, report_id: u8) -> Result<Vec<u8>> {
+        match &mut self.inner {
+            ControllerInner::DualSense(device) => device.get_feature_report(report_id),
+            _ => bail!("feature report forwarding is only supported on DualSense controllers"),
+        }
+    }
+
+    pub fn write_output_report(&mut self, data: &[u8]) -> Result<()> {
+        match &mut self.inner {
+            ControllerInner::DualSense(device) => device.write_output_report(data),
+            _ => bail!("output report forwarding is only supported on DualSense controllers"),
+        }
+    }
+
     pub fn get_firmware_info(&self) -> Result<(u16, String, String)> {
         match &self.inner {
             ControllerInner::DualSense(device) => device.get_firmware_info(),
@@ -1192,6 +1207,30 @@ impl PhysicalController {
             ControllerInner::EightBitDo(device) => device.get_firmware_info(),
             ControllerInner::Flydigi(device) => device.get_firmware_info(),
             ControllerInner::GameSir(device) => device.get_firmware_info(),
+        }
+    }
+
+    pub fn read_gamesir_onboard_config(&mut self) -> Result<GameSirConfigSnapshot> {
+        match &mut self.inner {
+            ControllerInner::GameSir(device) => device.read_onboard_config(),
+            _ => bail!(
+                "Onboard configuration is only supported on the GameSir Tarantula Pro, not the {}",
+                self.info.kind.label()
+            ),
+        }
+    }
+
+    pub fn write_gamesir_onboard_config(
+        &mut self,
+        plan: &GameSirWritePlan,
+        before: &GameSirConfigSnapshot,
+    ) -> Result<GameSirWriteOutcome> {
+        match &mut self.inner {
+            ControllerInner::GameSir(device) => device.write_onboard_config(plan, before),
+            _ => bail!(
+                "Onboard configuration is only supported on the GameSir Tarantula Pro, not the {}",
+                self.info.kind.label()
+            ),
         }
     }
 

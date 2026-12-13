@@ -189,6 +189,7 @@ impl DS4UApp {
                 let alive = self.daemon_alive();
                 let via = self.using_daemon();
                 let incompatible = self.daemon_incompatible.clone();
+                let job_active = self.onboard_job_active();
 
                 ds_row(ui, |ui| {
                     ds_label(ui, "Status");
@@ -207,18 +208,20 @@ impl DS4UApp {
                         let _ = resp.on_hover_text(detail);
                     }
                     ui.add_space(16.0);
-                    if alive {
-                        if ds_pill_button(ui, &c, "Stop", false).clicked() {
-                            self.stop_daemon_process();
-                        }
-                    } else {
-                        let label = if incompatible.is_some() {
-                            "Replace"
+                    if !job_active {
+                        if alive {
+                            if ds_pill_button(ui, &c, "Stop", false).clicked() {
+                                self.stop_daemon_process();
+                            }
                         } else {
-                            "Start"
-                        };
-                        if ds_pill_button(ui, &c, label, false).clicked() {
-                            self.start_daemon_process();
+                            let label = if incompatible.is_some() {
+                                "Replace"
+                            } else {
+                                "Start"
+                            };
+                            if ds_pill_button(ui, &c, label, false).clicked() {
+                                self.start_daemon_process();
+                            }
                         }
                     }
                     ui.add_space(6.0);
@@ -236,7 +239,7 @@ impl DS4UApp {
                     };
                     ui.label(RichText::new(txt).size(18.0).strong().color(col));
                     ui.add_space(16.0);
-                    if alive {
+                    if alive && !job_active {
                         if via {
                             if ds_pill_button(ui, &c, "Use direct", false).clicked() {
                                 self.detach_daemon();

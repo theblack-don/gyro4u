@@ -13,6 +13,7 @@ use super::widgets;
 const NAV: &[(Section, &str)] = &[
     (Section::Inputs, "Inputs"),
     (Section::Mapping, "Mapping"),
+    (Section::Onboard, "Onboard"),
     (Section::Sticks, "Sticks"),
     (Section::Triggers, "Triggers"),
     (Section::Haptics, "Haptics"),
@@ -288,6 +289,9 @@ impl DS4UApp {
         if !self.is_connected() {
             return section == Section::Settings;
         }
+        if section == Section::Onboard {
+            return self.is_gamesir();
+        }
         if self.is_nintendo() {
             return !matches!(
                 section,
@@ -497,6 +501,7 @@ impl DS4UApp {
         let title = match self.active_section {
             Section::Inputs => "Controller Inputs",
             Section::Mapping => "Button Mapping",
+            Section::Onboard => "Onboard Configuration",
             Section::Sticks => "Analog Sticks",
             Section::Triggers => "Adaptive Triggers",
             Section::Haptics => "Haptics & Vibration",

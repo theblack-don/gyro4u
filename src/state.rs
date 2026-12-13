@@ -1,7 +1,9 @@
 use std::collections::HashMap;
+use std::sync::mpsc;
 use std::time::Instant;
 
 use crate::common::{HapticPattern, MicLedState, SpeakerMode, TouchpadMode};
+use crate::gamesir_config::{GameSirConfigSnapshot, GameSirWriteOutcome};
 use crate::gyro::GyroConfig;
 use crate::inputs::{Button, ProfileGroup};
 use crate::profiles::TriggerConfig;
@@ -41,6 +43,7 @@ pub(crate) enum Section {
     Advanced,
     Inputs,
     Mapping,
+    Onboard,
     Settings,
     Gyroscope,
     Touchpad,
@@ -138,4 +141,41 @@ pub(crate) struct RemapState {
     pub(crate) selected: Option<Button>,
     pub(crate) selected_layer: Option<usize>,
     pub(crate) capture: Option<CaptureRequest>,
+}
+
+#[derive(Default)]
+pub(crate) struct OnboardState {
+    pub(crate) snapshot: Option<GameSirConfigSnapshot>,
+    pub(crate) read_at: Option<Instant>,
+    pub(crate) backup: Option<GameSirConfigSnapshot>,
+    pub(crate) backup_checked_at: Option<Instant>,
+    pub(crate) job: Option<OnboardJob>,
+    pub(crate) status: String,
+    pub(crate) error: String,
+    pub(crate) outcome: Option<GameSirWriteOutcome>,
+    pub(crate) confirm: Option<OnboardConfirm>,
+    pub(crate) firmware_override: bool,
+}
+
+pub(crate) struct OnboardJob {
+    pub(crate) kind: OnboardJobKind,
+    pub(crate) rx: mpsc::Receiver<OnboardJobResult>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnboardJobKind {
+    Read,
+    Write,
+    Restore,
+}
+
+pub(crate) enum OnboardJobResult {
+    Read(Result<GameSirConfigSnapshot, String>),
+    Write(Result<GameSirWriteOutcome, String>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnboardConfirm {
+    Write,
+    Restore,
 }

@@ -55,6 +55,32 @@
             postInstall = ''
               install -Dm644 assets/icon.svg $out/share/icons/hicolor/scalable/apps/gyro4u.svg
               install -Dm644 assets/gyro4u.desktop $out/share/applications/gyro4u.desktop
+
+              install -d -m755 $out/lib/gyro4u
+              $CC -shared -fPIC -O2 -Wall -Wextra \
+                -o $out/lib/gyro4u/hide-ds-edge.so \
+                assets/linux/hide_ds_edge.c -ldl
+
+              install -d -m755 $out/bin
+              cat > $out/bin/gyro4u-proton-wrap <<'EOF'
+              #!/bin/sh
+              preload="@preload@"
+              case ":$LD_PRELOAD:" in
+                *":$preload:"*) ;;
+                *)
+                  if [ -n "$LD_PRELOAD" ]; then
+                    LD_PRELOAD="$preload:$LD_PRELOAD"
+                  else
+                    LD_PRELOAD="$preload"
+                  fi
+                  ;;
+              esac
+              export LD_PRELOAD
+              exec "$@"
+              EOF
+              sed -i "s|@preload@|$out/lib/gyro4u/hide-ds-edge.so|" \
+                $out/bin/gyro4u-proton-wrap
+              chmod 755 $out/bin/gyro4u-proton-wrap
             '';
 
             meta = with pkgs.lib; {

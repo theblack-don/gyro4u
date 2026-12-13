@@ -475,7 +475,8 @@ impl DS4UApp {
                     });
 
                     ds_row(ui, |ui| {
-                        ds_label(ui, "Keep analog output");
+                        // Two lines to fit the fixed label column.
+                        ds_label(ui, "Keep analog with\ndigital output");
                         if ds_toggle(ui, &c, &mut self.sticks.digital_right_analog).changed() {
                             any_changed = true;
                         }

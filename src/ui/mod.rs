@@ -24,6 +24,7 @@ pub mod mapping;
 #[cfg(test)]
 mod model_art_tests;
 pub mod navigation;
+pub mod onboard;
 pub mod profiles;
 pub mod settings;
 pub mod sidebar;
@@ -54,6 +55,7 @@ impl DS4UApp {
             Section::Advanced => self.render_advanced(ui),
             Section::Inputs => self.render_inputs_section(ui),
             Section::Mapping => self.render_mapping_section(ui),
+            Section::Onboard => self.render_onboard_section(ui),
             Section::Settings => self.render_settings_section(ui),
             Section::Gyroscope => self.render_gyroscope_section(ui),
             Section::Touchpad => self.render_touchpad_section(ui),
@@ -116,6 +118,10 @@ impl DS4UApp {
 impl App for DS4UApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.egui_ctx = Some(ctx.clone());
+        self.poll_onboard_job();
+        if self.onboard_job_active() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         if !self.is_connected() {
             if self.last_connection_check.elapsed() > Duration::from_millis(200) {
                 self.check_for_controller();
@@ -130,8 +136,9 @@ impl App for DS4UApp {
                     | Section::Touchpad
                     | Section::Gyroscope
             );
-            let want_poll =
-                !self.firmware.updating && (!self.haptic_stream_active() || self.is_steam());
+            let want_poll = !self.firmware.updating
+                && !self.onboard_job_active()
+                && (!self.haptic_stream_active() || self.is_steam());
 
             if want_poll {
                 if !self.input.polling {

@@ -247,160 +247,179 @@ Please connect your controller via USB or Bluetooth."
     }
 
     fn parse_input_report(&mut self, buf: &[u8], size: usize) -> Result<ControllerState> {
-        let (id, expected_size, offset) = if self.is_bt {
-            (DS_INPUT_REPORT_BT, DS_INPUT_REPORT_BT_SIZE, 2)
-        } else {
-            (DS_INPUT_REPORT_USB, DS_INPUT_REPORT_USB_SIZE, 1)
-        };
+        parse_input_report_impl(self.is_bt, self.product_id, buf, size)
+    }
+}
 
-        if buf[0] != id || size != expected_size {
-            bail!(
-                "Unexpected input report: id=0x{:02X} size={} (expected id=0x{:02X} size={})",
-                buf[0],
-                size,
-                id,
-                expected_size
-            );
-        }
+fn parse_input_report_impl(
+    is_bt: bool,
+    product_id: u16,
+    buf: &[u8],
+    size: usize,
+) -> Result<ControllerState> {
+    let (id, expected_size, offset) = if is_bt {
+        (DS_INPUT_REPORT_BT, DS_INPUT_REPORT_BT_SIZE, 2)
+    } else {
+        (DS_INPUT_REPORT_USB, DS_INPUT_REPORT_USB_SIZE, 1)
+    };
 
-        let d = &buf[offset..];
-
-        let left_x = d[0];
-        let left_y = d[1];
-        let right_x = d[2];
-        let right_y = d[3];
-        let l2 = d[4];
-        let r2 = d[5];
-
-        let dpad = d[7] & 0xf;
-
-        let buttons = {
-            let b0 = d[7];
-            let b1 = d[8];
-            let b2 = d[9];
-            let mut b: u32 = 0;
-
-            if b0 & 0x10 != 0 {
-                b |= BTN_SQUARE;
-            }
-            if b0 & 0x20 != 0 {
-                b |= BTN_CROSS;
-            }
-            if b0 & 0x40 != 0 {
-                b |= BTN_CIRCLE;
-            }
-            if b0 & 0x80 != 0 {
-                b |= BTN_TRIANGLE;
-            }
-            if b1 & 0x01 != 0 {
-                b |= BTN_L1;
-            }
-            if b1 & 0x02 != 0 {
-                b |= BTN_R1;
-            }
-            if b1 & 0x04 != 0 {
-                b |= BTN_L2;
-            }
-            if b1 & 0x08 != 0 {
-                b |= BTN_R2;
-            }
-            if b1 & 0x10 != 0 {
-                b |= BTN_CREATE;
-            }
-            if b1 & 0x20 != 0 {
-                b |= BTN_OPTIONS;
-            }
-            if b1 & 0x40 != 0 {
-                b |= BTN_L3;
-            }
-            if b1 & 0x80 != 0 {
-                b |= BTN_R3;
-            }
-            if b2 & 0x01 != 0 {
-                b |= BTN_PS;
-            }
-            if b2 & 0x02 != 0 {
-                b |= BTN_TOUCHPAD;
-            }
-            if b2 & 0x04 != 0 {
-                b |= BTN_MUTE;
-            }
-            if self.product_id == DSE_PID {
-                if b2 & 0x10 != 0 {
-                    b |= BTN_EDGE_FN_LEFT;
-                }
-                if b2 & 0x20 != 0 {
-                    b |= BTN_EDGE_FN_RIGHT;
-                }
-                if b2 & 0x40 != 0 {
-                    b |= BTN_EDGE_PADDLE_LEFT;
-                }
-                if b2 & 0x80 != 0 {
-                    b |= BTN_EDGE_PADDLE_RIGHT;
-                }
-            }
-
-            b
-        };
-
-        let gyro = [
-            i16::from_le_bytes([d[15], d[16]]),
-            i16::from_le_bytes([d[17], d[18]]),
-            i16::from_le_bytes([d[19], d[20]]),
-        ];
-
-        let accel = [
-            i16::from_le_bytes([d[21], d[22]]),
-            i16::from_le_bytes([d[23], d[24]]),
-            i16::from_le_bytes([d[25], d[26]]),
-        ];
-
-        let sensor_timestamp = u32::from_le_bytes([d[27], d[28], d[29], d[30]]);
-
-        let mut touch_points = [TouchPoint::default(), TouchPoint::default()];
-        let mut touch_count: u8 = 0;
-
-        for (i, tp) in touch_points.iter_mut().enumerate() {
-            let base = 32 + i * 4;
-            let b0 = d[base];
-            let active = (b0 & 0x80) == 0;
-
-            if active {
-                let x = (d[base + 1] as u16) | (((d[base + 2] & 0x0f) as u16) << 8);
-                let y = ((d[base + 2] >> 4) as u16) | ((d[base + 3] as u16) << 4);
-
-                *tp = TouchPoint {
-                    active: true,
-                    id: b0 & 0x7f,
-                    x: x.min(TOUCHPAD_MAX_X - 1),
-                    y: y.min(TOUCHPAD_MAX_Y - 1),
-                };
-
-                touch_count += 1;
-            }
-        }
-
-        Ok(ControllerState {
-            left_x,
-            left_y,
-            right_x,
-            right_y,
-            l2,
-            r2,
-            buttons,
-            dpad,
-            gyro,
-            accel,
-            sensor_timestamp,
-            touch_count,
-            touch_points,
-            gyro_counts_per_dps: DS_GYRO_COUNTS_PER_DPS,
-            accel_counts_per_g: DS_ACCEL_COUNTS_PER_G,
-            timestamp_unit_us: DS_TIMESTAMP_UNIT_US,
-            ..ControllerState::default()
-        })
+    if buf[0] != id || size != expected_size {
+        bail!(
+            "Unexpected input report: id=0x{:02X} size={} (expected id=0x{:02X} size={})",
+            buf[0],
+            size,
+            id,
+            expected_size
+        );
     }
 
+    let d = &buf[offset..];
+
+    let left_x = d[0];
+    let left_y = d[1];
+    let right_x = d[2];
+    let right_y = d[3];
+    let l2 = d[4];
+    let r2 = d[5];
+
+    let dpad = d[7] & 0xf;
+
+    let buttons = {
+        let b0 = d[7];
+        let b1 = d[8];
+        let b2 = d[9];
+        let mut b: u32 = 0;
+
+        if b0 & 0x10 != 0 {
+            b |= BTN_SQUARE;
+        }
+        if b0 & 0x20 != 0 {
+            b |= BTN_CROSS;
+        }
+        if b0 & 0x40 != 0 {
+            b |= BTN_CIRCLE;
+        }
+        if b0 & 0x80 != 0 {
+            b |= BTN_TRIANGLE;
+        }
+        if b1 & 0x01 != 0 {
+            b |= BTN_L1;
+        }
+        if b1 & 0x02 != 0 {
+            b |= BTN_R1;
+        }
+        if b1 & 0x04 != 0 {
+            b |= BTN_L2;
+        }
+        if b1 & 0x08 != 0 {
+            b |= BTN_R2;
+        }
+        if b1 & 0x10 != 0 {
+            b |= BTN_CREATE;
+        }
+        if b1 & 0x20 != 0 {
+            b |= BTN_OPTIONS;
+        }
+        if b1 & 0x40 != 0 {
+            b |= BTN_L3;
+        }
+        if b1 & 0x80 != 0 {
+            b |= BTN_R3;
+        }
+        if b2 & 0x01 != 0 {
+            b |= BTN_PS;
+        }
+        if b2 & 0x02 != 0 {
+            b |= BTN_TOUCHPAD;
+        }
+        if b2 & 0x04 != 0 {
+            b |= BTN_MUTE;
+        }
+        if product_id == DSE_PID {
+            if b2 & 0x10 != 0 {
+                b |= BTN_EDGE_FN_LEFT;
+            }
+            if b2 & 0x20 != 0 {
+                b |= BTN_EDGE_FN_RIGHT;
+            }
+            if b2 & 0x40 != 0 {
+                b |= BTN_EDGE_PADDLE_LEFT;
+            }
+            if b2 & 0x80 != 0 {
+                b |= BTN_EDGE_PADDLE_RIGHT;
+            }
+        }
+
+        b
+    };
+
+    let gyro = [
+        i16::from_le_bytes([d[15], d[16]]),
+        i16::from_le_bytes([d[17], d[18]]),
+        i16::from_le_bytes([d[19], d[20]]),
+    ];
+
+    let accel = [
+        i16::from_le_bytes([d[21], d[22]]),
+        i16::from_le_bytes([d[23], d[24]]),
+        i16::from_le_bytes([d[25], d[26]]),
+    ];
+
+    let sensor_timestamp = u32::from_le_bytes([d[27], d[28], d[29], d[30]]);
+
+    let mut touch_points = [TouchPoint::default(), TouchPoint::default()];
+    let mut touch_count: u8 = 0;
+
+    for (i, tp) in touch_points.iter_mut().enumerate() {
+        let base = 32 + i * 4;
+        let b0 = d[base];
+        let active = (b0 & 0x80) == 0;
+
+        if active {
+            let x = (d[base + 1] as u16) | (((d[base + 2] & 0x0f) as u16) << 8);
+            let y = ((d[base + 2] >> 4) as u16) | ((d[base + 3] as u16) << 4);
+
+            *tp = TouchPoint {
+                active: true,
+                id: b0 & 0x7f,
+                x: x.min(TOUCHPAD_MAX_X - 1),
+                y: y.min(TOUCHPAD_MAX_Y - 1),
+            };
+
+            touch_count += 1;
+        }
+    }
+
+    Ok(ControllerState {
+        left_x,
+        left_y,
+        right_x,
+        right_y,
+        l2,
+        r2,
+        buttons,
+        dpad,
+        gyro,
+        accel,
+        sensor_timestamp,
+        touch_count,
+        touch_points,
+        gyro_counts_per_dps: DS_GYRO_COUNTS_PER_DPS,
+        accel_counts_per_g: DS_ACCEL_COUNTS_PER_G,
+        timestamp_unit_us: DS_TIMESTAMP_UNIT_US,
+        ..ControllerState::default()
+    })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn parse_usb_input_report_for_test(
+    buf: &[u8],
+    product_id: u16,
+) -> Result<ControllerState> {
+    parse_input_report_impl(false, product_id, buf, DS_INPUT_REPORT_USB_SIZE)
+}
+
+impl DualSense {
     pub fn get_input_state(&mut self) -> Result<ControllerState> {
         if self.is_updating() {
             bail!("");
@@ -411,6 +430,28 @@ Please connect your controller via USB or Bluetooth."
             bail!("Timeout reading input state");
         }
         self.parse_input_report(&buf, size)
+    }
+
+    pub fn get_feature_report(&mut self, report_id: u8) -> Result<Vec<u8>> {
+        let mut buf = vec![0u8; DS_INPUT_REPORT_USB_SIZE];
+        buf[0] = report_id;
+        let size = self
+            .device
+            .get_feature_report(&mut buf)
+            .with_context(|| format!("reading feature report 0x{report_id:02X}"))?;
+        if size == 0 {
+            bail!("empty feature report 0x{report_id:02X}");
+        }
+        buf.truncate(size);
+        Ok(buf)
+    }
+
+    pub fn write_output_report(&mut self, data: &[u8]) -> Result<()> {
+        if self.is_bt {
+            bail!("output report forwarding requires a USB connection");
+        }
+        self.device.write(data)?;
+        Ok(())
     }
 
     pub fn get_firmware_info(&self) -> Result<(u16, String, String)> {

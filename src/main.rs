@@ -15,6 +15,7 @@ mod eightbitdo;
 mod firmware;
 mod firmware_controller;
 mod gamesir;
+mod gamesir_config;
 mod gyro;
 mod haptics_stream;
 mod input_poller;
@@ -46,6 +47,8 @@ mod input_grab;
 mod noctalia;
 #[cfg(target_os = "linux")]
 mod touchpad_filter;
+#[cfg(target_os = "linux")]
+mod uhid_dualsense;
 #[cfg(target_os = "linux")]
 mod uinput;
 #[cfg(target_os = "linux")]

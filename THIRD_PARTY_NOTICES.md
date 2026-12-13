@@ -29,3 +29,14 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## GameSir Tarantula Pro onboard protocol
+
+The onboard configuration protocol facts and GameSir key/mapping tables in
+`src/gamesir_config.rs` and `src/gamesir.rs` were derived from
+[GameGent](https://github.com/HttpKiwi/GameGent), which documents the Tarantula Pro
+configuration protocol reverse engineered from GameSir Connect.
+
+GameGent is licensed under the GNU General Public License v3.0. Gyro4U contains an
+independent implementation written from the documented protocol facts; no GameGent
+source code is copied.

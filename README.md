@@ -139,8 +139,18 @@ behavior.
 - Digital stick output with configurable deadzones
 
 ### Gyroscope
-- Gyro-to-mouse output with activation modes (always, hold, toggle, touchpad)
+- Gyro-to-mouse output (default) with activation modes (always, hold, toggle, touchpad)
+- Gyro-to-stick output (right or left stick) on Linux through the virtual gamepad
+  daemon: angular rate maps to stick deflection and is added to the physical stick
+  after the Sticks page response. Set the in-game stick deadzone to 0 for best
+  precision, and keep Steam Input off.
 - Dots-per-360 calibration, sensitivity, acceleration, smoothing, and axis inversion
+- Stick output tuning: max rate, stick sensitivity, stick deadzone, and response curve
+
+On Linux the daemon exposes a virtual DualSense over `uhid`, so Proton/Wine sees
+remaps and gyro stick output. Start the daemon before the game and launch the game
+through the `gyro4u-proton-wrap` helper (see Proton / Wine on Linux below).
+Haptics and adaptive triggers are forwarded best-effort while wired.
 
 ### Adaptive triggers
 - Independent left/right configuration
@@ -300,7 +310,7 @@ nix run .#
 
 To talk to the controller without running as root, install a `udev` rule that
 grants your user access to the controller `hidraw` devices, the Nintendo Switch
-Pro evdev nodes, and to `uinput`.
+Pro evdev nodes, and to `uinput` and `uhid`.
 The RPM package installs these files for you; when building from source or
 using Nix, install them manually (on NixOS use the configuration below).
 
@@ -319,20 +329,56 @@ SUBSYSTEM=="hidraw", ATTRS{idVendor}=="37d7", ATTRS{idProduct}=="2401", MODE="06
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3537", ATTRS{idProduct}=="103e", MODE="0664", GROUP="input", TAG+="uaccess"
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="057e", ATTRS{idProduct}=="2009", TAG+="uaccess"
 KERNEL=="uinput", SUBSYSTEM=="misc", MODE="0660", GROUP="input", TAG+="uaccess", OPTIONS+="static_node=uinput"
+KERNEL=="uhid", SUBSYSTEM=="misc", MODE="0660", GROUP="input", TAG+="uaccess"
 ```
 
 `/etc/modules-load.d/gyro4u.conf`:
 
 ```
 uinput
+uhid
 ```
 
-Then load the module and reload the rules, and reconnect the controller:
+Then load the modules and reload the rules, and reconnect the controller:
 
 ```sh
-sudo modprobe uinput
+sudo modprobe uinput uhid
 sudo udevadm control --reload-rules && sudo udevadm trigger
 ```
+
+## Proton / Wine on Linux
+
+The daemon exposes a virtual DualSense as a `uhid` HID device. Proton/Wine can
+use it for remaps and gyro stick output, but it must not also open the physical
+controller. Start gyro4u before the game, then (with the Nix package) set the
+game's Steam launch options to the installed wrapper:
+
+```
+~/.nix-profile/bin/gyro4u-proton-wrap %command%
+```
+
+With a flake input or package reference, the store path form works too:
+
+```
+${pkgs.gyro4u}/bin/gyro4u-proton-wrap %command%
+```
+
+The wrapper prepends a small `LD_PRELOAD` shim that makes matching physical
+`/dev/hidraw*` opens fail with `ENOENT` inside the game session only. gyro4u runs
+outside that session and keeps reading the physical controller, while Proton uses
+the virtual DualSense, so PlayStation button prompts stay intact. The virtual pad
+uses the opposite PID, so it is not hidden.
+
+The wrapper hides the DualSense Edge (`054C:00000DF2`) by default. For a standard
+DualSense, set:
+
+```
+GYRO4U_HIDE_HID_ID=054C:00000CE6 ~/.nix-profile/bin/gyro4u-proton-wrap %command%
+```
+
+`PROTON_DISABLE_HIDRAW=0x054C/0x0DF2` (Edge) or
+`PROTON_DISABLE_HIDRAW=0x054C/0x0CE6` (DualSense) is only a fallback for other
+Wine builds; the tested Wine build ignored it.
 
 ## Command-line usage
 
@@ -461,6 +507,7 @@ Enable `uinput` and add the udev rules:
 
 ```nix
 hardware.uinput.enable = true;
+boot.kernelModules = [ "uhid" ];
 
 services.udev.extraRules = ''
   SUBSYSTEM=="hidraw", ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0ce6", MODE="0664", GROUP="input", TAG+="uaccess"
@@ -475,6 +522,7 @@ services.udev.extraRules = ''
   SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3537", ATTRS{idProduct}=="103e", MODE="0664", GROUP="input", TAG+="uaccess"
   SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="057e", ATTRS{idProduct}=="2009", TAG+="uaccess"
   KERNEL=="uinput", SUBSYSTEM=="misc", MODE="0660", GROUP="input", TAG+="uaccess", OPTIONS+="static_node=uinput"
+  KERNEL=="uhid", SUBSYSTEM=="misc", MODE="0660", GROUP="input", TAG+="uaccess"
 '';
 ```
 
@@ -607,3 +655,28 @@ Support the original DS4U author:
 [![Paypal](https://img.shields.io/badge/Paypal-black?style=for-the-badge&logo=paypal)](https://www.paypal.com/donate/?hosted_button_id=RLGYGXH4LZ8PC)
 [![Monobank](https://img.shields.io/badge/Monobank-black?style=for-the-badge)](https://send.monobank.ua/jar/9oVcUiHxPd)
 [![Liberapay](https://img.shields.io/liberapay/receives/deadYokai.svg?logo=liberapay&style=for-the-badge&logoColor=white&labelColor=black&color=orange&label=Liberapay)](https://liberapay.com/deadYokai/donate)
+
+## GameSir Tarantula Pro onboard configuration
+
+The **Onboard** page (GameSir Tarantula Pro only) reads and writes the controller's
+active configuration page (page 0), so mappings keep working without the gyro4u daemon.
+It covers the nine extra buttons (L4, R4, T1, T2, T3, C1-C4) and the onboard gyro
+output. Direct HID access is only available while the daemon is stopped; starting the
+daemon hides onboard keyboard/mouse output and gives host mappings priority.
+
+Reads and writes are explicit. Writing requires a successful read and shows a
+confirmation with the exact changes and any unsupported bindings that will be skipped.
+Before writing, the pre-write snapshot is saved to
+`~/.config/gyro4u/gamesir_onboard_backup.json`; **Restore last backup** uses the same
+write, save, and read-back path. Firmware 2.0.6 is verified; other 2.x releases require
+an explicit override, and other major versions are blocked.
+
+Only the five safe configuration commands are sent (Get/SetKeyMapping,
+Get/SetMotionSenseMapping, SaveConfigPage). Profiles, banks, layers, long press, double
+tap, macros, turbo settings, and per-game switching are not read or written, and turbo
+is cleared on every written source.
+
+Gyro stick output writes a default linear motion curve and a global axis so the
+controller drives the left or right stick; mouse output leaves the existing curve and
+axis untouched.
+Get/SetMotionSenseCurve are the additional safe commands used for this.

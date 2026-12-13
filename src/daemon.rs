@@ -29,7 +29,7 @@ use crate::{
     common::{BatteryInfo, HapticPattern, LightbarEffect, TouchpadMode},
     controller::{self, PhysicalController, PolledInput},
     dualsense::{HAPTICS_PACKET_FRAMES, HAPTICS_SAMPLE_RATE},
-    gyro::GyroRuntime,
+    gyro::{GyroOutputMode, GyroRuntime, apply_stick_deflection},
     haptics_stream::generate_packet,
     inputs::{ControllerKind, ControllerState, TouchpadKind},
     ipc::{
@@ -778,6 +778,22 @@ fn transform_has_binding(transform: &InputTransform, pred: impl Fn(&Binding) -> 
         .any(pred)
 }
 
+fn wants_mouse(transform: &InputTransform) -> bool {
+    (transform.gyro_mouse.enabled && transform.gyro_mouse.output == GyroOutputMode::Mouse)
+        || transform.stick_mouse.enabled
+        || matches!(
+            transform.steam_left_pad_mouse.mode,
+            SteamPadMouseMode::Mouse | SteamPadMouseMode::Scroll
+        )
+        || matches!(
+            transform.steam_right_pad_mouse.mode,
+            SteamPadMouseMode::Mouse | SteamPadMouseMode::Scroll
+        )
+        || transform_has_binding(transform, |b| {
+            matches!(b, Binding::Mouse(_) | Binding::Wheel(_))
+        })
+}
+
 fn release_aux(keyboard: &mut Option<VirtualKeyboard>, mouse: &mut Option<VirtualMouse>) {
     if let Some(keyboard) = keyboard.as_mut() {
         let _ = keyboard.release_all();
@@ -787,14 +803,108 @@ fn release_aux(keyboard: &mut Option<VirtualKeyboard>, mouse: &mut Option<Virtua
     }
 }
 
+enum VirtualPad {
+    Uinput(VirtualGamepad),
+    #[cfg(target_os = "linux")]
+    DualSense(crate::uhid_dualsense::VirtualDualSense),
+}
+
+impl VirtualPad {
+    fn new(
+        kind: ControllerKind,
+        vendor: u16,
+        product: u16,
+        serial: Option<&str>,
+    ) -> anyhow::Result<Self> {
+        #[cfg(target_os = "linux")]
+        if matches!(
+            kind,
+            ControllerKind::DualSense | ControllerKind::DualSenseEdge
+        ) {
+            match crate::uhid_dualsense::VirtualDualSense::new(kind, serial) {
+                Ok(device) => return Ok(Self::DualSense(device)),
+                Err(error) => eprintln!(
+                    "{} virtual DualSense unavailable, using uinput: {error:#}",
+                    TAG
+                ),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = serial;
+        VirtualGamepad::new(kind, vendor, product).map(Self::Uinput)
+    }
+
+    fn update(&mut self, state: &ControllerState) -> anyhow::Result<()> {
+        match self {
+            Self::Uinput(pad) => pad.update(state),
+            #[cfg(target_os = "linux")]
+            Self::DualSense(pad) => pad.update(state),
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Self::Uinput(pad) => pad.reset(),
+            #[cfg(target_os = "linux")]
+            Self::DualSense(pad) => {
+                let _ = pad.update(&ControllerState::default());
+            }
+        }
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Self::Uinput(_) => "uinput".to_string(),
+            #[cfg(target_os = "linux")]
+            Self::DualSense(pad) => {
+                let identity = pad.identity();
+                format!(
+                    "uhid {:04x}:{:04x} ({}, uniq {})",
+                    identity.vendor_id,
+                    identity.product_id,
+                    identity.label(),
+                    pad.serial()
+                )
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn service_virtual_pad(state: &DaemonState, pad: &mut VirtualPad) {
+    let VirtualPad::DualSense(device) = pad else {
+        return;
+    };
+    let result = device.poll(
+        |report_number| {
+            let mut dev = mlock(&state.device);
+            dev.as_mut()
+                .and_then(|controller| controller.get_feature_report(report_number).ok())
+        },
+        |data| {
+            let mut dev = mlock(&state.device);
+            if let Some(controller) = dev.as_mut()
+                && !controller.is_bluetooth()
+                && let Err(error) = controller.write_output_report(data)
+            {
+                eprintln!("{} physical output report failed: {error:#}", TAG);
+            }
+        },
+    );
+    if let Err(error) = result {
+        eprintln!("{} uhid event handling failed: {error:#}", TAG);
+    }
+}
+
 fn gamepad_loop(state: Arc<DaemonState>) {
-    let mut pad: Option<VirtualGamepad> = None;
+    let mut pad: Option<VirtualPad> = None;
     let mut pad_ids: Option<(u16, u16, ControllerKind)> = None;
     let mut pad_disabled = false;
     let mut motion_sync = MotionSync::new();
     let mut remap = RemapEngine::new();
     let mut aux = AuxOutput::default();
     let mut gyro_runtime = GyroRuntime::new();
+    let mut gyro_stick_deflection: Option<[f32; 2]> = None;
     let mut stick_mouse = StickMouseRuntime::new();
     let mut trackpad_mouse = SteamTrackpadMouseRuntime::new();
     let mut haptic_backoff_until: Option<Instant> = None;
@@ -910,14 +1020,18 @@ fn gamepad_loop(state: Arc<DaemonState>) {
             stick_mouse.reset();
             trackpad_mouse.reset();
             haptic_backoff_until = None;
-            match VirtualGamepad::new(ids.2, ids.0, ids.1) {
+            let serial = mlock(&state.device)
+                .as_ref()
+                .map(|controller| controller.serial().to_string());
+            match VirtualPad::new(ids.2, ids.0, ids.1, serial.as_deref()) {
                 Ok(p) => {
                     println!(
-                        "{} virtual gamepad {:04x}:{:04x} ({})",
+                        "{} virtual gamepad {:04x}:{:04x} ({}) via {}",
                         TAG,
                         ids.0,
                         ids.1,
-                        ids.2.label()
+                        ids.2.label(),
+                        p.label()
                     );
                     pad = Some(p);
                     pad_ids = Some(ids);
@@ -927,6 +1041,11 @@ fn gamepad_loop(state: Arc<DaemonState>) {
                     pad_disabled = true;
                 }
             }
+        }
+
+        #[cfg(target_os = "linux")]
+        if let Some(pad) = pad.as_mut() {
+            service_virtual_pad(&state, pad);
         }
 
         let Some(p) = polled else { continue };
@@ -986,19 +1105,7 @@ fn gamepad_loop(state: Arc<DaemonState>) {
             }
         }
 
-        let wants_mouse = transform.stick_mouse.enabled
-            || transform.gyro_mouse.enabled
-            || matches!(
-                transform.steam_left_pad_mouse.mode,
-                SteamPadMouseMode::Mouse | SteamPadMouseMode::Scroll
-            )
-            || matches!(
-                transform.steam_right_pad_mouse.mode,
-                SteamPadMouseMode::Mouse | SteamPadMouseMode::Scroll
-            )
-            || transform_has_binding(&transform, |b| {
-                matches!(b, Binding::Mouse(_) | Binding::Wheel(_))
-            });
+        let wants_mouse = wants_mouse(&transform);
         if wants_mouse && !mouse_disabled && mouse.is_none() {
             match VirtualMouse::new() {
                 Ok(device) => {
@@ -1042,8 +1149,12 @@ fn gamepad_loop(state: Arc<DaemonState>) {
             }
         }
 
-        let gyro_rel =
-            gyro_runtime.process(&p.state, &transform.gyro_mouse, state.touchpad_owned.get());
+        let gyro_output = gyro_runtime.process_output(
+            &p.state,
+            &transform.gyro_mouse,
+            state.touchpad_owned.get(),
+        );
+        let gyro_rel = gyro_output.mouse;
         let stick_rel = stick_mouse.process(
             (p.state.right_x, p.state.right_y),
             &transform.stick_mouse,
@@ -1082,6 +1193,25 @@ fn gamepad_loop(state: Arc<DaemonState>) {
         );
         aux.wheel.0 += pad_output.wheel.0;
         aux.wheel.1 += pad_output.wheel.1;
+        if let Some(deflection) = gyro_output.stick {
+            gyro_stick_deflection = Some(deflection);
+        }
+        if transform.gyro_mouse.output.is_stick() {
+            // Duplicate sensor ticks return no new deflection; keep the last axis.
+            if let Some(deflection) = gyro_stick_deflection {
+                match transform.gyro_mouse.output {
+                    GyroOutputMode::RightStick => {
+                        apply_stick_deflection(&mut st.right_x, &mut st.right_y, deflection);
+                    }
+                    GyroOutputMode::LeftStick => {
+                        apply_stick_deflection(&mut st.left_x, &mut st.left_y, deflection);
+                    }
+                    GyroOutputMode::Mouse => {}
+                }
+            }
+        } else {
+            gyro_stick_deflection = None;
+        }
         // Keyboard/mouse output still runs when virtual gamepad output is unsupported.
         if let Some(pad) = pad.as_mut() {
             let _ = pad.update(&st);
@@ -2267,6 +2397,35 @@ mod tests {
         assert!(!motion_is_wanted(&state));
         wlock(&state.inner).active_transform.stick_mouse.enabled = true;
         assert!(motion_is_wanted(&state));
+    }
+
+    #[test]
+    fn gyro_stick_output_alone_requests_imu() {
+        let state = DaemonState::new();
+        assert!(!motion_is_wanted(&state));
+        {
+            let mut inner = wlock(&state.inner);
+            inner.active_transform.gyro_mouse.enabled = true;
+            inner.active_transform.gyro_mouse.output = GyroOutputMode::RightStick;
+        }
+        assert!(motion_is_wanted(&state));
+    }
+
+    #[test]
+    fn stick_output_does_not_request_virtual_mouse() {
+        let mut transform = InputTransform::default();
+        assert!(!wants_mouse(&transform));
+
+        transform.gyro_mouse.enabled = true;
+        assert!(wants_mouse(&transform));
+
+        for output in [GyroOutputMode::RightStick, GyroOutputMode::LeftStick] {
+            transform.gyro_mouse.output = output;
+            assert!(!wants_mouse(&transform), "{output:?}");
+        }
+
+        transform.stick_mouse.enabled = true;
+        assert!(wants_mouse(&transform));
     }
 
     #[test]
