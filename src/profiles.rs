@@ -1120,6 +1120,7 @@ mod tests {
             "stick_max_rate",
             "stick_sensitivity",
             "stick_deadzone",
+            "stick_min_output",
             "stick_curve",
         ] {
             gyro.remove(key);
@@ -1130,6 +1131,7 @@ mod tests {
         assert_eq!(back.gyro_mouse.stick_max_rate, 360.0);
         assert_eq!(back.gyro_mouse.stick_sensitivity, 1.0);
         assert_eq!(back.gyro_mouse.stick_deadzone, 0.05);
+        assert_eq!(back.gyro_mouse.stick_min_output, 0.0);
         assert_eq!(back.gyro_mouse.stick_curve, GyroStickCurve::Linear);
 
         let mut partial = serde_json::to_value(Profile::default()).expect("serialize profile");
@@ -1140,6 +1142,7 @@ mod tests {
         assert_eq!(back.gyro_mouse.stick_max_rate, 360.0);
         assert_eq!(back.gyro_mouse.stick_sensitivity, 1.0);
         assert_eq!(back.gyro_mouse.stick_deadzone, 0.05);
+        assert_eq!(back.gyro_mouse.stick_min_output, 0.0);
         assert_eq!(back.gyro_mouse.stick_curve, GyroStickCurve::Linear);
     }
 
@@ -1648,6 +1651,7 @@ mod tests {
         p.gyro_mouse.output = GyroOutputMode::LeftStick;
         p.gyro_mouse.stick_max_rate = 220.0;
         p.gyro_mouse.stick_deadzone = 0.2;
+        p.gyro_mouse.stick_min_output = 0.15;
         p.gyro_mouse.stick_curve = GyroStickCurve::Exponential;
         p.gyro_mouse.bias_dps = [0.1, 0.2, 0.3];
 
@@ -1656,6 +1660,7 @@ mod tests {
         assert_eq!(p.gyro_mouse.output, GyroOutputMode::LeftStick);
         assert_eq!(p.gyro_mouse.stick_max_rate, 220.0);
         assert_eq!(p.gyro_mouse.stick_deadzone, 0.2);
+        assert_eq!(p.gyro_mouse.stick_min_output, 0.15);
         assert_eq!(p.gyro_mouse.stick_curve, GyroStickCurve::Exponential);
         assert_eq!(p.gyro_mouse.bias_dps, [0.0; 3]);
     }

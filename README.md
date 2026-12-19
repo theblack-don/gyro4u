@@ -145,7 +145,8 @@ behavior.
   after the Sticks page response. Set the in-game stick deadzone to 0 for best
   precision, and keep Steam Input off.
 - Dots-per-360 calibration, sensitivity, acceleration, smoothing, and axis inversion
-- Stick output tuning: max rate, stick sensitivity, stick deadzone, and response curve
+- Stick output tuning: max rate, stick sensitivity, stick deadzone, minimum joystick
+  output, and response curve
 
 On Linux the daemon exposes a virtual DualSense over `uhid`, so Proton/Wine sees
 remaps and gyro stick output. Start the daemon before the game and launch the game

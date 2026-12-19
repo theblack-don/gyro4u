@@ -193,6 +193,16 @@ pub fn ds_label(ui: &mut Ui, text: &str) {
     );
 }
 
+pub fn ds_label_wrapped(ui: &mut Ui, text: &str) {
+    let col = with_alpha(text_of(ui), 204);
+    ui.add_sized(
+        vec2(LBL_WIDTH, ROW_HEIGHT),
+        egui::Label::new(RichText::new(text).size(20.0).color(col))
+            .wrap()
+            .selectable(false),
+    );
+}
+
 pub fn ds_value_pct(ui: &mut Ui, v: f32) {
     let col = text_of(ui);
     ui.add_space(14.0);

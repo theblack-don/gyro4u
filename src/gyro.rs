@@ -42,6 +42,7 @@ pub struct GyroConfig {
     pub stick_max_rate: f32,
     pub stick_sensitivity: f32,
     pub stick_deadzone: f32,
+    pub stick_min_output: f32,
     pub stick_curve: GyroStickCurve,
     pub bias_dps: [f32; 3],
 }
@@ -64,6 +65,7 @@ impl Default for GyroConfig {
             stick_max_rate: 360.0,
             stick_sensitivity: 1.0,
             stick_deadzone: 0.05,
+            stick_min_output: 0.0,
             stick_curve: GyroStickCurve::Linear,
             bias_dps: [0.0; 3],
         }
@@ -231,8 +233,14 @@ impl GyroConfig {
             return [0.0, 0.0];
         }
 
+        let min_output = if self.stick_min_output.is_finite() {
+            self.stick_min_output.clamp(0.0, 0.95)
+        } else {
+            0.0
+        };
         let scaled = ((t - deadzone) / (1.0 - deadzone)).clamp(0.0, 1.0);
-        let magnitude = self.stick_curve.apply(scaled);
+        let shaped = self.stick_curve.apply(scaled);
+        let magnitude = min_output + shaped * (1.0 - min_output);
         let dir_x = yaw / speed;
         let dir_y = pitch / speed;
         let invert_x = if self.invert_x { -1.0 } else { 1.0 };
@@ -523,6 +531,7 @@ mod tests {
         assert_eq!(cfg.stick_max_rate, 360.0);
         assert_eq!(cfg.stick_sensitivity, 1.0);
         assert_eq!(cfg.stick_deadzone, 0.05);
+        assert_eq!(cfg.stick_min_output, 0.0);
         assert_eq!(cfg.stick_curve, GyroStickCurve::Linear);
         assert_eq!(cfg.bias_dps, [0.0; 3]);
     }
@@ -536,6 +545,7 @@ mod tests {
             serde_json::from_str(r#"{"stick_max_rate":360.0,"stick_deadzone":0.05}"#)
                 .expect("parse config without stick_sensitivity");
         assert_eq!(legacy.stick_sensitivity, 1.0);
+        assert_eq!(legacy.stick_min_output, 0.0);
     }
 
     #[test]
@@ -723,6 +733,7 @@ mod tests {
         assert_eq!(cfg.output, GyroOutputMode::Mouse);
         assert_eq!(cfg.stick_max_rate, 360.0);
         assert_eq!(cfg.stick_deadzone, 0.05);
+        assert_eq!(cfg.stick_min_output, 0.0);
         assert_eq!(cfg.stick_curve, GyroStickCurve::Linear);
 
         let old = r#"{"enabled":true,"activation":"Always","dots_per_360":6545.0,"sensitivity":2.5,"output_mixer":0.0,"acceleration":"Off","speed_deadzone":0.36,"precision_speed":0.75,"smoothing":0.0,"invert_x":false,"invert_y":false,"bias_dps":[0.0,0.0,0.0]}"#;
@@ -730,6 +741,7 @@ mod tests {
         assert_eq!(parsed.output, GyroOutputMode::Mouse);
         assert_eq!(parsed.stick_max_rate, 360.0);
         assert_eq!(parsed.stick_deadzone, 0.05);
+        assert_eq!(parsed.stick_min_output, 0.0);
         assert_eq!(parsed.stick_curve, GyroStickCurve::Linear);
     }
 
@@ -886,6 +898,81 @@ mod tests {
             let d = cfg.stick_deflection(180.0, 0.0)[0];
             assert!((d - expected).abs() < 1e-5, "{curve:?} gave {d}");
         }
+    }
+
+    #[test]
+    fn stick_min_output_floors_magnitude() {
+        let mut cfg = stick_cfg();
+        cfg.stick_min_output = 0.2;
+        let d = cfg.stick_deflection(180.0, 0.0);
+        assert!((d[0] - 0.6).abs() < 1e-6, "got {d:?}");
+        assert!(d[1].abs() < 1e-6);
+        assert_eq!(cfg.stick_deflection(360.0, 0.0), [1.0, 0.0]);
+        assert_eq!(cfg.stick_deflection(0.0, 0.0), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn stick_min_output_applies_after_curve_and_deadzone() {
+        let mut cfg = stick_cfg();
+        cfg.stick_min_output = 0.2;
+        cfg.stick_curve = GyroStickCurve::Relaxed;
+        let d = cfg.stick_deflection(180.0, 0.0);
+        assert!((d[0] - 0.4).abs() < 1e-6, "got {d:?}");
+
+        let mut deadzoned = stick_cfg();
+        deadzoned.stick_min_output = 0.2;
+        deadzoned.stick_deadzone = 0.5;
+        assert_eq!(deadzoned.stick_deflection(180.0, 0.0), [0.0, 0.0]);
+        assert_eq!(deadzoned.stick_deflection(90.0, 0.0), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn stick_min_output_sanitizes_and_clamps() {
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut fallback = stick_cfg();
+            fallback.stick_min_output = invalid;
+            assert_eq!(
+                fallback.stick_deflection(180.0, 0.0),
+                stick_cfg().stick_deflection(180.0, 0.0)
+            );
+        }
+        let mut negative = stick_cfg();
+        negative.stick_min_output = -1.0;
+        assert_eq!(
+            negative.stick_deflection(180.0, 0.0),
+            stick_cfg().stick_deflection(180.0, 0.0)
+        );
+
+        let mut high = stick_cfg();
+        high.stick_min_output = 5.0;
+        let d = high.stick_deflection(180.0, 0.0);
+        assert!((d[0] - (0.95 + 0.5 * 0.05)).abs() < 1e-5, "got {d:?}");
+        assert_eq!(high.stick_deflection(360.0, 0.0), [1.0, 0.0]);
+    }
+
+    #[test]
+    fn stick_speed_deadzone_still_centers_with_min_output() {
+        let mut cfg = stick_cfg();
+        cfg.speed_deadzone = 10.0;
+        cfg.stick_min_output = 0.2;
+        let mut runtime = GyroRuntime::new();
+
+        assert_eq!(
+            runtime
+                .process_output(&sample(0, [0, 80, 0]), &cfg, true)
+                .stick,
+            Some([0.0, 0.0])
+        );
+        assert_eq!(
+            runtime
+                .process_output(&sample(30_000, [0, 80, 0]), &cfg, true)
+                .stick,
+            Some([0.0, 0.0])
+        );
+
+        let out = runtime.process_output(&sample(60_000, [0, -1440, 0]), &cfg, true);
+        let d = out.stick.expect("stick output");
+        assert!((d[0] - 0.4).abs() < 1e-4, "got {d:?}");
     }
 
     #[test]

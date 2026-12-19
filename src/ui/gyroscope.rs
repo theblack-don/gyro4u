@@ -11,8 +11,8 @@ use crate::inputs::{AbxyLayout, Button, ControllerKind, ControllerState};
 use crate::state::GyroCalibration;
 use crate::theme::ThemeColors;
 use crate::ui::widgets::{
-    ROW_PAD_X, ds_label, ds_pill_button, ds_row, ds_section, ds_slider, ds_slider_int, ds_toggle,
-    ds_value_text,
+    ROW_PAD_X, ds_label, ds_label_wrapped, ds_pill_button, ds_row, ds_section, ds_slider,
+    ds_slider_int, ds_toggle, ds_value_text,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -829,6 +829,30 @@ impl DS4UApp {
                         ds_value_text(
                             ui,
                             &format!("{}%", (cfg.stick_deadzone * 100.0).round() as i32),
+                        );
+                    });
+
+                    ds_row(ui, |ui| {
+                        ds_label_wrapped(ui, "Minimum Joystick Output");
+                        if ds_slider(ui, &c, &mut cfg.stick_min_output, 0.0..=0.95).changed() {
+                            changed = true;
+                        }
+                        ds_value_text(
+                            ui,
+                            &format!("{}%", (cfg.stick_min_output * 100.0).round() as i32),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_space(ROW_PAD_X);
+                        ui.label(
+                            RichText::new(
+                                "Lowest stick deflection once gyro input exceeds the deadzone. \
+                                 Match the game's joystick deadzone and lower the in-game deadzone \
+                                 if possible.",
+                            )
+                            .size(12.0)
+                            .italics()
+                            .color(c.text_dim()),
                         );
                     });
 
