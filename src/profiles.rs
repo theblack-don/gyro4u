@@ -790,7 +790,7 @@ impl Default for Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gyro::{GyroOutputMode, GyroStickCurve};
+    use crate::gyro::{GyroHorizontalAxis, GyroOutputMode, GyroStickCurve};
     use crate::remap::SlotPolicy;
 
     const LEGACY: &str = include_str!("../tests/fixtures/profile_v1_legacy.json");
@@ -1122,6 +1122,7 @@ mod tests {
             "stick_deadzone",
             "stick_min_output",
             "stick_curve",
+            "horizontal_axis",
         ] {
             gyro.remove(key);
         }
@@ -1133,6 +1134,7 @@ mod tests {
         assert_eq!(back.gyro_mouse.stick_deadzone, 0.05);
         assert_eq!(back.gyro_mouse.stick_min_output, 0.0);
         assert_eq!(back.gyro_mouse.stick_curve, GyroStickCurve::Linear);
+        assert_eq!(back.gyro_mouse.horizontal_axis, GyroHorizontalAxis::Yaw);
 
         let mut partial = serde_json::to_value(Profile::default()).expect("serialize profile");
         partial["gyro_mouse"] = serde_json::json!({ "enabled": true });
@@ -1144,6 +1146,7 @@ mod tests {
         assert_eq!(back.gyro_mouse.stick_deadzone, 0.05);
         assert_eq!(back.gyro_mouse.stick_min_output, 0.0);
         assert_eq!(back.gyro_mouse.stick_curve, GyroStickCurve::Linear);
+        assert_eq!(back.gyro_mouse.horizontal_axis, GyroHorizontalAxis::Yaw);
     }
 
     #[test]

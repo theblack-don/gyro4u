@@ -4,8 +4,8 @@ use egui::{Color32, RichText, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::app::DS4UApp;
 use crate::gyro::{
-    GyroAcceleration, GyroActivation, GyroConfig, GyroOutputMode, GyroStickCurve,
-    RAW_COUNTS_PER_DPS,
+    GyroAcceleration, GyroActivation, GyroConfig, GyroHorizontalAxis, GyroOutputMode,
+    GyroStickCurve, RAW_COUNTS_PER_DPS,
 };
 use crate::inputs::{AbxyLayout, Button, ControllerKind, ControllerState};
 use crate::state::GyroCalibration;
@@ -901,6 +901,31 @@ impl DS4UApp {
                 });
 
                 ds_row(ui, |ui| {
+                    ds_label(ui, "Horizontal Axis");
+                    for option in [GyroHorizontalAxis::Yaw, GyroHorizontalAxis::YawRoll] {
+                        let active = cfg.horizontal_axis == option;
+                        if ds_pill_button(ui, &c, option.label(), active).clicked() {
+                            cfg.horizontal_axis = option;
+                            changed = true;
+                        }
+                        ui.add_space(6.0);
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(ROW_PAD_X);
+                    ui.label(
+                        RichText::new(
+                            "Yaw turns with left/right rotation. Yaw + Roll also turns with \
+                             steering-wheel roll; both add in magnitude and the stronger axis \
+                             chooses direction when they oppose. Vertical always uses pitch.",
+                        )
+                        .size(12.0)
+                        .italics()
+                        .color(c.text_dim()),
+                    );
+                });
+
+                ds_row(ui, |ui| {
                     ds_label(ui, "Invert X");
                     if ds_toggle(ui, &c, &mut cfg.invert_x).changed() {
                         changed = true;
@@ -960,9 +985,11 @@ impl DS4UApp {
                         );
                     });
 
-                    let speed = (dps[0] * dps[0] + dps[1] * dps[1]).sqrt();
                     let yaw = -dps[1];
                     let pitch = -dps[0];
+                    let roll = -dps[2];
+                    let horizontal = cfg.horizontal_axis.horizontal(yaw, roll);
+                    let speed = (horizontal * horizontal + pitch * pitch).sqrt();
 
                     ui.horizontal(|ui| {
                         ui.add_space(ROW_PAD_X);
@@ -986,7 +1013,7 @@ impl DS4UApp {
                             (0.0, 0.0)
                         } else {
                             (
-                                yaw * scale * accel * precision * h,
+                                horizontal * scale * accel * precision * h,
                                 pitch * scale * accel * precision * v,
                             )
                         };
@@ -1017,7 +1044,7 @@ impl DS4UApp {
                         let deflection = if speed < cfg.speed_deadzone {
                             [0.0, 0.0]
                         } else {
-                            cfg.stick_deflection(yaw, pitch)
+                            cfg.stick_deflection(horizontal, pitch)
                         };
                         let u8_x = (128.0 + deflection[0] * 128.0).round().clamp(0.0, 255.0) as i32;
                         let u8_y = (128.0 + deflection[1] * 128.0).round().clamp(0.0, 255.0) as i32;

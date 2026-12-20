@@ -37,6 +37,7 @@ pub struct GyroConfig {
     pub speed_deadzone: f32,
     pub precision_speed: f32,
     pub smoothing: f32,
+    pub horizontal_axis: GyroHorizontalAxis,
     pub invert_x: bool,
     pub invert_y: bool,
     pub stick_max_rate: f32,
@@ -60,6 +61,7 @@ impl Default for GyroConfig {
             speed_deadzone: 0.36,
             precision_speed: 0.75,
             smoothing: 0.0,
+            horizontal_axis: GyroHorizontalAxis::Yaw,
             invert_x: false,
             invert_y: false,
             stick_max_rate: 360.0,
@@ -148,6 +150,36 @@ impl GyroStickCurve {
             Self::Relaxed => t * t,
             Self::Aggressive => t.sqrt(),
             Self::Exponential => t * t * t,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug, Default)]
+pub enum GyroHorizontalAxis {
+    #[default]
+    Yaw,
+    YawRoll,
+}
+
+impl GyroHorizontalAxis {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Yaw => "Yaw",
+            Self::YawRoll => "Yaw + Roll",
+        }
+    }
+
+    pub(crate) fn horizontal(self, yaw: f32, roll: f32) -> f32 {
+        match self {
+            Self::Yaw => yaw,
+            Self::YawRoll => {
+                let mag = (yaw * yaw + roll * roll).sqrt();
+                if yaw.abs() >= roll.abs() {
+                    yaw.signum() * mag
+                } else {
+                    roll.signum() * mag
+                }
+            }
         }
     }
 }
@@ -406,10 +438,12 @@ impl GyroRuntime {
             self.filter_primed = true;
         }
 
-        // Raw +RY = yaw left, raw +RX = pitch up on DualSense; flip so default right/up are positive/negative correctly.
+        // Raw +RY = yaw left, raw +RZ = roll left, raw +RX = pitch up on DualSense; negate for right/up.
         let yaw = -self.smoothed[1];
         let pitch = -self.smoothed[0];
-        let speed = (yaw * yaw + pitch * pitch).sqrt();
+        let roll = -self.smoothed[2];
+        let horizontal = cfg.horizontal_axis.horizontal(yaw, roll);
+        let speed = (horizontal * horizontal + pitch * pitch).sqrt();
 
         let deadzone = cfg.speed_deadzone.max(0.0);
         if self.deadzone_active {
@@ -428,7 +462,7 @@ impl GyroRuntime {
         if cfg.output.is_stick() {
             return GyroOutput {
                 mouse: (0, 0),
-                stick: Some(cfg.stick_deflection(yaw, pitch)),
+                stick: Some(cfg.stick_deflection(horizontal, pitch)),
             };
         }
 
@@ -437,7 +471,12 @@ impl GyroRuntime {
         let (h, v) = cfg.mixer_factors();
         let scale = dt * (cfg.dots_per_360 / 360.0) * cfg.sensitivity.max(0.0) * accel * precision;
 
-        let x = if cfg.invert_x { -yaw } else { yaw } * scale * h;
+        let x = if cfg.invert_x {
+            -horizontal
+        } else {
+            horizontal
+        } * scale
+            * h;
         let y = if cfg.invert_y { -pitch } else { pitch } * scale * v;
 
         self.accum[0] += x;
@@ -525,6 +564,7 @@ mod tests {
         assert_eq!(cfg.speed_deadzone, 0.36);
         assert_eq!(cfg.precision_speed, 0.75);
         assert_eq!(cfg.smoothing, 0.0);
+        assert_eq!(cfg.horizontal_axis, GyroHorizontalAxis::Yaw);
         assert!(!cfg.invert_x);
         assert!(!cfg.invert_y);
         assert_eq!(cfg.output, GyroOutputMode::Mouse);
@@ -540,12 +580,14 @@ mod tests {
     fn serde_uses_defaults_for_missing_fields() {
         let parsed: GyroConfig = serde_json::from_str("{}").expect("parse empty config");
         assert_eq!(parsed, GyroConfig::default());
+        assert_eq!(parsed.horizontal_axis, GyroHorizontalAxis::Yaw);
 
         let legacy: GyroConfig =
             serde_json::from_str(r#"{"stick_max_rate":360.0,"stick_deadzone":0.05}"#)
                 .expect("parse config without stick_sensitivity");
         assert_eq!(legacy.stick_sensitivity, 1.0);
         assert_eq!(legacy.stick_min_output, 0.0);
+        assert_eq!(legacy.horizontal_axis, GyroHorizontalAxis::Yaw);
     }
 
     #[test]
@@ -728,6 +770,112 @@ mod tests {
     }
 
     #[test]
+    fn horizontal_axis_yaw_ignores_roll() {
+        let cfg = cfg();
+        assert_eq!(cfg.horizontal_axis, GyroHorizontalAxis::Yaw);
+
+        assert_eq!(run_ticks(&cfg, [0, 0, 1440], 30_000, 1), (0, 0));
+        assert_eq!(run_ticks(&cfg, [0, 0, -1440], 30_000, 1), (0, 0));
+
+        let out = run_output(&stick_cfg(), [0, 0, 1440], 30_000, 1);
+        assert_eq!(out[1].stick, Some([0.0, 0.0]));
+    }
+
+    #[test]
+    fn horizontal_axis_yaw_roll_mouse_output() {
+        let yaw_roll = GyroConfig {
+            horizontal_axis: GyroHorizontalAxis::YawRoll,
+            ..cfg()
+        };
+
+        let roll_right = run_ticks(&yaw_roll, [0, 0, -1440], 30_000, 1);
+        let yaw_right = run_ticks(&yaw_roll, [0, -1440, 0], 30_000, 1);
+        assert!(roll_right.0 > 0, "roll right should move X positive");
+        assert_eq!(roll_right, yaw_right);
+
+        let roll_left = run_ticks(&yaw_roll, [0, 0, 1440], 30_000, 1);
+        let yaw_left = run_ticks(&yaw_roll, [0, 1440, 0], 30_000, 1);
+        assert!(roll_left.0 < 0, "roll left should move X negative");
+        assert_eq!(roll_left, yaw_left);
+
+        assert_eq!(run_ticks(&yaw_roll, [0, 0, 0], 30_000, 1), (0, 0));
+
+        let single = yaw_right.0 as f32;
+        let combined = run_ticks(&yaw_roll, [0, -1440, -1440], 30_000, 1);
+        assert!(combined.0 > 0, "same-sign yaw + roll stays positive");
+        assert!((combined.0 as f32 - single * std::f32::consts::SQRT_2).abs() <= 2.0);
+        assert!(
+            combined.0 < yaw_right.0 * 2,
+            "combined adds magnitude, not linearly"
+        );
+        assert_eq!(combined.1, 0);
+
+        let opposing = run_ticks(&yaw_roll, [0, -1440, 1440], 30_000, 1);
+        assert!(opposing.0 > 0, "yaw wins tie and output stays positive");
+        assert_eq!(opposing, combined);
+
+        let roll_dominant = run_ticks(&yaw_roll, [0, -1440, 2880], 30_000, 1);
+        assert!(
+            roll_dominant.0 < 0,
+            "stronger opposing roll chooses direction"
+        );
+        assert!((roll_dominant.0.abs() as f32 - single * 5.0_f32.sqrt()).abs() <= 2.0);
+        assert_eq!(roll_dominant.1, 0);
+
+        let yaw_pitch = run_ticks(&cfg(), [1440, 0, 0], 30_000, 1);
+        let yaw_roll_pitch = run_ticks(&yaw_roll, [1440, 0, 0], 30_000, 1);
+        assert_eq!(yaw_roll_pitch, yaw_pitch);
+    }
+
+    #[test]
+    fn horizontal_axis_yaw_roll_stick_output() {
+        let mut cfg = stick_cfg();
+        cfg.horizontal_axis = GyroHorizontalAxis::YawRoll;
+
+        let roll_right = run_output(&cfg, [0, 0, -1440], 30_000, 1);
+        let yaw_right = run_output(&cfg, [0, -1440, 0], 30_000, 1);
+        assert_eq!(roll_right[1].stick, yaw_right[1].stick);
+        let d = roll_right[1].stick.expect("stick output");
+        assert!((d[0] - 0.25).abs() < 1e-4, "roll right -> +x, got {d:?}");
+        assert!(d[1].abs() < 1e-6);
+
+        let mut left = cfg.clone();
+        left.output = GyroOutputMode::LeftStick;
+        let out = run_output(&left, [0, 0, -1440], 30_000, 1);
+        assert!((out[1].stick.expect("stick output")[0] - 0.25).abs() < 1e-4);
+
+        let mut inverted = cfg.clone();
+        inverted.invert_x = true;
+        let out = run_output(&inverted, [0, 0, -1440], 30_000, 1);
+        assert!((out[1].stick.expect("stick output")[0] + 0.25).abs() < 1e-4);
+
+        let mut deadzoned = cfg.clone();
+        deadzoned.speed_deadzone = 10.0;
+        let out = run_output(&deadzoned, [0, 0, -144], 30_000, 1);
+        assert_eq!(out[1].stick, Some([0.0, 0.0]));
+
+        let combined = run_output(&cfg, [0, -1440, -1440], 30_000, 1);
+        let d = combined[1].stick.expect("stick output");
+        assert!((d[0] - 0.25 * std::f32::consts::SQRT_2).abs() < 1e-4);
+        assert!(d[1].abs() < 1e-6);
+
+        let opposing = run_output(&cfg, [0, -1440, 1440], 30_000, 1);
+        let d = opposing[1].stick.expect("stick output");
+        assert!(d[0] > 0.0, "yaw wins tie and output stays positive");
+        assert!((d[0] - 0.25 * std::f32::consts::SQRT_2).abs() < 1e-4);
+        assert!(d[1].abs() < 1e-6);
+
+        let roll_dominant = run_output(&cfg, [0, -1440, 2880], 30_000, 1);
+        let d = roll_dominant[1].stick.expect("stick output");
+        assert!(d[0] < 0.0, "stronger opposing roll chooses direction");
+        assert!((d[0] + 0.25 * 5.0_f32.sqrt()).abs() < 1e-4);
+        assert!(d[1].abs() < 1e-6);
+
+        let zero = run_output(&cfg, [0, 0, 0], 30_000, 1);
+        assert_eq!(zero[1].stick, Some([0.0, 0.0]));
+    }
+
+    #[test]
     fn output_defaults_and_legacy_serde() {
         let cfg = GyroConfig::default();
         assert_eq!(cfg.output, GyroOutputMode::Mouse);
@@ -743,6 +891,7 @@ mod tests {
         assert_eq!(parsed.stick_deadzone, 0.05);
         assert_eq!(parsed.stick_min_output, 0.0);
         assert_eq!(parsed.stick_curve, GyroStickCurve::Linear);
+        assert_eq!(parsed.horizontal_axis, GyroHorizontalAxis::Yaw);
     }
 
     #[test]
@@ -774,6 +923,16 @@ mod tests {
             let json = serde_json::to_string(&cfg).expect("serialize");
             let back: GyroConfig = serde_json::from_str(&json).expect("deserialize");
             assert_eq!(back.stick_curve, curve);
+        }
+
+        for axis in [GyroHorizontalAxis::Yaw, GyroHorizontalAxis::YawRoll] {
+            let cfg = GyroConfig {
+                horizontal_axis: axis,
+                ..Default::default()
+            };
+            let json = serde_json::to_string(&cfg).expect("serialize");
+            let back: GyroConfig = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(back.horizontal_axis, axis);
         }
     }
 

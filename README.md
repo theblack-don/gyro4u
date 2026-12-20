@@ -145,6 +145,9 @@ behavior.
   after the Sticks page response. Set the in-game stick deadzone to 0 for best
   precision, and keep Steam Input off.
 - Dots-per-360 calibration, sensitivity, acceleration, smoothing, and axis inversion
+- Horizontal axis: `Yaw` (default) or `Yaw + Roll`, which combines steering-wheel roll
+  with yaw for horizontal output on mouse and stick; both add in magnitude and the
+  stronger axis chooses direction when they oppose, and vertical always uses pitch
 - Stick output tuning: max rate, stick sensitivity, stick deadzone, minimum joystick
   output, and response curve
 
